@@ -133,6 +133,30 @@ pub(crate) fn generate_batch_command_tree(
     ))
 }
 
+/// Build copyable guidance only from a registered context and canonical schema names.
+pub(crate) fn operation_help_hint(
+    spec: &CachedSpec,
+    context: &str,
+    args: &[String],
+) -> Option<String> {
+    let command = select_invocation_command(spec, args).ok()?;
+    let group = to_kebab_case(&effective_group_name(command));
+    let operation = effective_subcommand_name(command);
+    let safe = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    if ![context, &group, &operation].into_iter().all(safe) {
+        return None;
+    }
+    Some(format!(
+        "Check operation arguments with `aperture api {context} {group} {operation} --help`"
+    ))
+}
+
 /// Resolve canonical/mapped paths and aliases using the execution flag grammar.
 /// Failure is advisory for interactive invocations, which retain full diagnostics.
 fn select_invocation_command<'a>(
