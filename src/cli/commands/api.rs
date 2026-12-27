@@ -593,7 +593,14 @@ fn handle_parse_error_with_examples_fallback(
     }
 
     if !should_attempt_examples_fallback(args, parse_error) {
-        return Err(invalid_dynamic_parse_error(context, args, parse_error));
+        let error = invalid_dynamic_parse_error(context, args, parse_error);
+        let None = find_misplaced_execution_flag_after_operation_path_started(args) else {
+            return Err(error);
+        };
+        let Some(hint) = generator::operation_help_hint(spec, context, args) else {
+            return Err(error);
+        };
+        return Err(error.with_suggestion(&hint));
     }
 
     let relaxed_matches = parse_dynamic_matches_relaxed(context, spec, args, use_positional_args)
