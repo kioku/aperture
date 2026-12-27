@@ -229,6 +229,10 @@ fn test_metadata_backward_compatibility() {
     let metadata_path = config_dir.join(".cache/cache_metadata.json");
     let metadata_content = fs::read_to_string(&metadata_path).unwrap();
     let mut metadata: serde_json::Value = serde_json::from_str(&metadata_content).unwrap();
+    let timestamp = metadata["specs"]["fp-test"]["updated_at"].as_str().unwrap();
+    assert!(timestamp.ends_with('Z'));
+    assert!(timestamp.parse::<jiff::Timestamp>().is_ok());
+    metadata["specs"]["fp-test"]["updated_at"] = "2024-01-01T00:00:00+00:00".into();
 
     // Remove fingerprint fields from the spec metadata
     if let Some(spec) = metadata
