@@ -94,7 +94,7 @@ pub struct DependentWorkflowInfo {
     pub interpolation_syntax: String,
     /// How the execution path is selected
     pub execution_modes: ExecutionModeInfo,
-    /// Details about the dependent (sequential) execution path
+    /// Details about the dependent execution path
     pub dependent_execution: DependentExecutionInfo,
 }
 
@@ -103,7 +103,7 @@ pub struct DependentWorkflowInfo {
 pub struct ExecutionModeInfo {
     /// When the concurrent (parallel) path is used
     pub concurrent: String,
-    /// When the dependent (sequential) path is used
+    /// When the dependent path is used
     pub dependent: String,
 }
 
@@ -224,11 +224,11 @@ fn build_batch_capability_info() -> BatchCapabilityInfo {
             interpolation_syntax: "{{variable_name}}".into(),
             execution_modes: ExecutionModeInfo {
                 concurrent: "Used when no operation has capture, capture_append, or depends_on. Operations run in parallel with concurrency and rate-limit controls.".into(),
-                dependent: "Used when any operation has capture, capture_append, or depends_on. Operations run sequentially in topological order with variable interpolation.".into(),
+                dependent: "Used when any operation has capture, capture_append, or depends_on. Adjacent ready GETs may overlap in topological order. Writes run alone. Use --batch-concurrency 1 for serial execution.".into(),
             },
             dependent_execution: DependentExecutionInfo {
                 ordering: "Topological sort via Kahn's algorithm. Operations without dependencies preserve original file order.".into(),
-                failure_mode: "Atomic: halts on first failure. Subsequent operations are marked as skipped.".into(),
+                failure_mode: "Reads in the current group may finish after a failure. Later groups are skipped. No rollback.".into(),
                 implicit_dependencies: true,
                 variable_types: VariableTypeInfo {
                     scalar: "From capture — {{name}} interpolates as the extracted string value.".into(),

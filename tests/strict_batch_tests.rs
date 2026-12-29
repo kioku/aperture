@@ -11,7 +11,7 @@ fn run(url: &str, operations: &Value, flags: &[&str]) -> Output {
         cmd
     };
     let op = json!({"tags":["items"],"operationId":"create","responses":{"201":{"description":"Created"}}});
-    let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":url}],"paths":{"/items":{"post":op}}});
+    let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":url}],"paths":{"/items":{"post":op,"get":{"tags":["items"],"operationId":"inspect","responses":{"200":{"description":"OK"}}}}}});
     std::fs::write(dir.path().join("api.json"), spec.to_string()).unwrap();
     assert!(cli()
         .args(["config", "api", "add", "demo", "api.json"])
@@ -233,4 +233,137 @@ async fn malformed_guards_never_dispatch() {
         assert!(!out.status.success());
     }
     assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[test]
+fn ready_reads_overlap_and_append_in_plan_order_before_a_write() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::{Ipv4Addr, TcpListener, TcpStream};
+    use std::time::{Duration, Instant};
+
+    fn receive(socket: &TcpListener) -> (TcpStream, String) {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut stream = loop {
+            if let Ok((stream, _)) = socket.accept() {
+                break stream;
+            }
+            assert!(Instant::now() < until, "missing concurrent request");
+            std::thread::sleep(Duration::from_millis(5));
+        };
+        stream.set_nonblocking(false).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let lines = BufReader::new(&mut stream)
+            .lines()
+            .map(Result::unwrap)
+            .take_while(|line| !line.is_empty())
+            .collect::<Vec<_>>();
+        (stream, lines.join("\n").to_lowercase())
+    }
+
+    let socket = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let url = format!("http://{}", socket.local_addr().unwrap());
+    socket.set_nonblocking(true).unwrap();
+    let server = std::thread::spawn(move || {
+        let respond = |mut stream: TcpStream, body: &str| {
+            write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",body.len()).unwrap();
+        };
+        // Neither response is released until both reads are in flight.
+        let mut pair = [receive(&socket), receive(&socket)];
+        assert!(pair.iter().all(|(_, request)| request.starts_with("get ")));
+        pair.sort_by_key(|(_, request)| request.contains("x-item: first"));
+        let [(second, _), (first, _)] = pair;
+        respond(second, r#"{"id":"b"}"#);
+        respond(first, r#"{"id":"a"}"#);
+        let (write, request) = receive(&socket);
+        assert!(request.starts_with("post "));
+        assert!(request.contains(r#"x-items: ["a","b"]"#));
+        respond(write, "{}");
+    });
+    let out = run(
+        &url,
+        &json!([
+            {"id":"a","args":["items","inspect"],"headers":{"X-Item":"first"},"capture_append":{"ids":".id"}},
+            {"id":"b","args":["items","inspect"],"headers":{"X-Item":"second"},"capture_append":{"ids":".id"}},
+            {"id":"c","args":["items","create"],"headers":{"X-Items":"{{ids}}"}}
+        ]),
+        &["--batch-strict", "--batch-concurrency", "2"],
+    );
+    server.join().unwrap();
+    assert!(out.status.success());
+    assert_eq!(rows(&out)[2]["attempts"], 1);
+}
+
+#[tokio::test]
+async fn read_failure_stops_before_an_unrelated_write() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(500))
+        .mount(&server)
+        .await;
+    let out = run(
+        &server.uri(),
+        &json!([
+            {"id":"a","args":["items","inspect"],"capture":{"key":".id"}},
+            {"id":"b","args":["items","inspect"]},
+            {"id":"c","args":["items","create"]},
+            {"id":"d","args":["items","inspect"]}
+        ]),
+        &["--batch-strict", "--batch-concurrency", "2"],
+    );
+    assert!(!out.status.success());
+    let r = rows(&out);
+    assert_eq!(r[2]["outcome"], "skipped");
+    assert_eq!(r[3]["dispatch"], "not_sent");
+    assert!(server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .all(|r| r.method.as_str() == "GET"));
+}
+
+#[tokio::test]
+async fn parallel_sources_cannot_bypass_a_guard() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ready":false})))
+        .mount(&server)
+        .await;
+    let out = run(
+        &server.uri(),
+        &json!([
+            {"id":"a","args":["items","inspect"]},
+            {"id":"b","args":["items","inspect"]},
+            {"id":"c","args":["items","create"],"depends_on":["a",{"id":"b","path":"/ready","equals":true}]}
+        ]),
+        &["--batch-strict"],
+    );
+    assert!(!out.status.success());
+    assert_eq!(rows(&out)[2]["outcome"], "guard_failed");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn summary_validation_still_rejects_duplicate_response_keys() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_raw(r#"{"ready":false,"ready":true}"#, "application/json"),
+        )
+        .mount(&server)
+        .await;
+    let out = run(
+        &server.uri(),
+        &json!([
+            {"id":"a","args":["items","inspect"]},
+            {"id":"b","args":["items","create"],"depends_on":[{"id":"a","path":"/ready","equals":true}]}
+        ]),
+        &["--batch-strict"],
+    );
+    assert!(!out.status.success());
+    assert_eq!(rows(&out)[1]["dispatch"], "not_sent");
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }

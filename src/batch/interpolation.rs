@@ -17,6 +17,13 @@ pub struct VariableStore {
 }
 
 impl VariableStore {
+    pub(super) fn merge(&mut self, captures: Self) {
+        self.scalars.extend(captures.scalars);
+        for (key, mut values) in captures.lists {
+            self.lists.entry(key).or_default().append(&mut values);
+        }
+    }
+
     /// Resolves a variable name to its interpolation value.
     ///
     /// - Scalar variables return their string value directly.

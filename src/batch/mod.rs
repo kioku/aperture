@@ -207,6 +207,8 @@ pub struct BatchResult {
 /// Request policy shared by dependent and concurrent batch execution.
 #[derive(Clone)]
 struct BatchRequestPolicy {
+    summary_only: bool,
+    reads_only: bool,
     collections: Arc<std::collections::HashMap<String, String>>,
     limiter: Option<Arc<DefaultDirectRateLimiter>>,
     proxy_override: ProxyOverride,
@@ -309,8 +311,8 @@ impl BatchProcessor {
     /// Executes a batch of operations.
     ///
     /// If the batch uses dependency features (`capture`, `capture_append`, or
-    /// `depends_on`), operations are executed sequentially in topological order
-    /// with variable interpolation and atomic failure semantics.
+    /// `depends_on`), ready GETs may overlap. Writes run alone in topological
+    /// order, and a failed group stops the remaining plan.
     ///
     /// Otherwise, operations are executed concurrently using the original
     /// parallel execution strategy.
@@ -348,6 +350,8 @@ impl BatchProcessor {
             ));
         }
         let policy = BatchRequestPolicy {
+            summary_only: self.summary_only,
+            reads_only: false,
             collections: self.collections.clone(),
             limiter: self.rate_limiter.clone(),
             proxy_override: self.proxy_override.clone(),
@@ -387,8 +391,7 @@ impl BatchProcessor {
         }
     }
 
-    /// Executes operations sequentially in dependency order with variable capture
-    /// and interpolation. Halts immediately on first failure (atomic execution).
+    /// Execute bounded groups of ready reads without crossing a write or dependency.
     #[allow(clippy::too_many_arguments)]
     async fn execute_dependent_batch(
         &self,
@@ -406,7 +409,7 @@ impl BatchProcessor {
         let operations = batch_file.operations;
         let total_operations = operations.len();
 
-        let execution_order = graph::resolve_execution_order(&operations).map_err(|error| {
+        let (order, ready_after) = graph::execution_plan(&operations).map_err(|error| {
             if self.receipts.is_empty() {
                 error
             } else {
@@ -423,45 +426,55 @@ impl BatchProcessor {
         let mut results: Vec<Option<BatchOperationResult>> =
             (0..total_operations).map(|_| None).collect();
 
-        for &idx in &execution_order {
-            let operation = &operations[idx];
+        let mut cursor = 0;
+        while cursor < order.len() {
+            let idx = order[cursor];
             if !dry_run && self.blocked(idx) {
                 results[idx] = Some(Self::failed_batch_operation_result(
-                    operation.clone(),
+                    operations[idx].clone(),
                     guard::FAILED.into(),
                     None,
                     std::time::Duration::ZERO,
                 ));
                 break;
             }
-
             if let Some(limiter) = &self.rate_limiter {
                 limiter.until_ready().await;
             }
-
-            let result = self
-                .record_operation(
-                    idx,
-                    Self::run_dependent_operation(
-                        spec,
-                        operation,
-                        &mut store,
-                        global_config,
-                        base_url,
-                        dry_run,
-                        self.config.show_progress,
-                        request_policy.clone(),
-                        http_clients.clone(),
-                    ),
+            let width = self.read_width(
+                spec,
+                &operations,
+                &order[cursor..],
+                &ready_after,
+                cursor,
+                dry_run,
+            );
+            let group = &order[cursor..cursor + width];
+            let mut policy = request_policy.clone();
+            policy.reads_only = width > 1;
+            let completed = self
+                .run_group(
+                    spec,
+                    &operations,
+                    group,
+                    &store,
+                    global_config,
+                    base_url,
+                    dry_run,
+                    &policy,
+                    &http_clients,
                 )
                 .await;
-
-            let failed = !result.success;
-            results[idx] = Some(result);
-
-            if failed {
-                break; // Atomic execution: halt on first failure
+            let mut failed = false;
+            for (&index, (result, captures)) in group.iter().zip(completed) {
+                failed |= !result.success;
+                results[index] = Some(result);
+                store.merge(captures);
             }
+            if failed {
+                break;
+            }
+            cursor += width;
         }
 
         let final_results = Self::fill_skipped_results(results, &operations);
@@ -485,6 +498,76 @@ impl BatchProcessor {
         })
     }
 
+    fn read_width(
+        &self,
+        spec: &CachedSpec,
+        operations: &[BatchOperation],
+        pending: &[usize],
+        ready_after: &[usize],
+        cursor: usize,
+        dry_run: bool,
+    ) -> usize {
+        if dry_run || self.rate_limiter.is_some() || self.config.max_concurrency == 1 {
+            return 1;
+        }
+        pending
+            .iter()
+            .take(self.config.max_concurrency)
+            .take_while(|&&i| {
+                ready_after[i] <= cursor
+                    && !self.blocked(i)
+                    && crate::cli::translate::static_batch_read(spec, &operations[i].args)
+            })
+            .count()
+            .max(1)
+    }
+
+    /// Keep a shared immutable input store. Each future extracts just its own
+    /// captures before summary mode drops the response. Drain in plan order.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_group(
+        &self,
+        spec: &CachedSpec,
+        operations: &[BatchOperation],
+        group: &[usize],
+        store: &interpolation::VariableStore,
+        global_config: Option<&GlobalConfig>,
+        base_url: Option<&str>,
+        dry_run: bool,
+        policy: &BatchRequestPolicy,
+        http_clients: &crate::engine::executor::HttpClientPool,
+    ) -> Vec<(BatchOperationResult, interpolation::VariableStore)> {
+        let run = |idx: usize| async move {
+            let mut captures = interpolation::VariableStore::default();
+            let result = self
+                .record_operation(
+                    idx,
+                    Self::run_dependent_operation(
+                        spec,
+                        &operations[idx],
+                        store,
+                        &mut captures,
+                        global_config,
+                        base_url,
+                        dry_run,
+                        self.config.show_progress,
+                        policy.clone(),
+                        http_clients.clone(),
+                    ),
+                )
+                .await;
+            (result, captures)
+        };
+        if let [only] = group {
+            return vec![run(*only).await];
+        }
+        stream::iter(group.iter().copied())
+            .map(run)
+            .buffered(group.len())
+            .collect()
+            .await
+    }
+
     /// Executes a single operation in the dependent pipeline: interpolate args,
     /// call the API, and extract captures. Returns a `BatchOperationResult`
     /// regardless of success or failure (capture failures are recorded as
@@ -493,7 +576,8 @@ impl BatchProcessor {
     async fn run_dependent_operation(
         spec: &CachedSpec,
         operation: &BatchOperation,
-        store: &mut interpolation::VariableStore,
+        store: &interpolation::VariableStore,
+        captures: &mut interpolation::VariableStore,
         global_config: Option<&GlobalConfig>,
         base_url: Option<&str>,
         dry_run: bool,
@@ -552,7 +636,7 @@ impl BatchProcessor {
         let duration = operation_start.elapsed();
         Self::finalize_dependent_operation_result(
             operation,
-            store,
+            captures,
             exec_op,
             response,
             duration,
@@ -914,12 +998,21 @@ impl BatchProcessor {
         }))
     }
 
-    fn validate_batch_response_type(spec: &CachedSpec, operation_id: &str) -> Result<(), Error> {
+    fn validate_batch_response_type(
+        spec: &CachedSpec,
+        operation_id: &str,
+        reads_only: bool,
+    ) -> Result<(), Error> {
         let target = spec
             .commands
             .iter()
             .find(|command| command.operation_id == operation_id)
             .ok_or_else(|| Error::validation_error("Batch operation was not found"))?;
+        if reads_only && !target.method.eq_ignore_ascii_case("GET") {
+            return Err(Error::validation_error(
+                "Parallel batch reads require a GET",
+            ));
+        }
         if target.has_binary_response() {
             return Err(Error::validation_error(
                 "Binary response operations are not supported in batch mode; no byte-safe per-operation output destination is available",
@@ -946,7 +1039,7 @@ impl BatchProcessor {
         // before body preparation and the final overlay follows actual values.
         call.custom_headers.rotate_right(operation.headers.len());
         header_provenance::overlay_map_headers(&mut resolved_headers, operation.headers.len());
-        Self::validate_batch_response_type(spec, &call.operation_id)?;
+
         let server_vars = crate::cli::translate::extract_server_var_args(&matches);
         Ok(BatchCall {
             call,
@@ -970,6 +1063,9 @@ impl BatchProcessor {
         http_clients: crate::engine::executor::HttpClientPool,
         provenance: Option<(&BatchOperation, &interpolation::VariableStore)>,
     ) -> Result<String, Error> {
+        let summary = request_policy.summary_only
+            && matches!(output_format, crate::cli::OutputFormat::Json)
+            && jq_filter.is_none();
         let result = Self::execute_batch_call(
             spec,
             operation,
@@ -981,6 +1077,18 @@ impl BatchProcessor {
             provenance,
         )
         .await?;
+        // Preserve duplicate-key validation without building a pretty-printed
+        // body that the summary would immediately discard.
+        let result = match result {
+            crate::invocation::ExecutionResult::Success { body, .. }
+            | crate::invocation::ExecutionResult::Cached { body, .. }
+                if summary =>
+            {
+                crate::response_json::parse_optional(&body)?;
+                return Ok(body);
+            }
+            other => other,
+        };
         crate::cli::render::render_batch_execution_result(
             &result,
             output_format,
@@ -1009,6 +1117,7 @@ impl BatchProcessor {
             server_var_args,
             resolved_headers,
         } = Self::build_batch_call(spec, operation, provenance)?;
+        Self::validate_batch_response_type(spec, &call.operation_id, request_policy.reads_only)?;
         let cache_config = Self::build_batch_cache_config(operation.use_cache)?;
         let retry_context = build_batch_retry_context(operation, global_config)?;
 
