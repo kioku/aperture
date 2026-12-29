@@ -673,7 +673,18 @@ async fn send_request(
     for (name, value) in response.headers() {
         response_headers_map.insert(name.clone(), value.clone());
     }
-    let response_headers = collect_response_headers(response.headers())?;
+    let mut response_headers = collect_response_headers(response.headers())?;
+    // A flattened map must not authorize an ambiguous error media type.
+    if status.is_client_error()
+        && response
+            .headers()
+            .get_all("content-type")
+            .iter()
+            .nth(1)
+            .is_some()
+    {
+        response_headers.remove("content-type");
+    }
     let response_bytes = read_response_bounded(&mut response, max_response_bytes).await?;
 
     if operation.has_binary_response() {
@@ -1712,6 +1723,7 @@ async fn finalize_execution_result(
     cache_context: Option<(CacheKey, ResponseCache)>,
     cache_config: Option<&CacheConfig>,
     secret_ctx: &logging::SecretContext,
+    config: Option<&GlobalConfig>,
 ) -> Result<ExecutionResult, Error> {
     if !status.is_success() {
         let error_body = if operation.has_binary_response() {
@@ -1719,7 +1731,21 @@ async fn finalize_execution_result(
         } else {
             secret_ctx.diagnostic_body(&String::from_utf8_lossy(&response_bytes))
         };
-        return Err(handle_http_error(status, error_body, spec, operation));
+        let mut error = handle_http_error(status, error_body, spec, operation);
+        let response = super::error_reason::Response {
+            url: &url,
+            operation: &operation.operation_id,
+            status,
+            content_type: response_headers.get("content-type").map(String::as_str),
+            body: &response_bytes,
+        };
+        response.annotate(
+            &mut error,
+            config.and_then(|c| c.api_configs.get(&spec.name)),
+            secret_ctx,
+            operation.has_binary_response(),
+        );
+        return Err(error);
     }
 
     if operation.has_binary_response() {
@@ -1879,6 +1905,7 @@ pub(crate) async fn execute_with_resolved_headers(
         prepared.cache_context,
         prepared.cache_config,
         &prepared.secret_ctx,
+        ctx.global_config.as_ref(),
     )
     .await
 }

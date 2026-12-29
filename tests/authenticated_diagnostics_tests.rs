@@ -634,3 +634,125 @@ async fn declared_and_known_unicode_overrides_omit_dry_run_metadata() {
     }
     std::env::remove_var("DIAGNOSTICS264_EDGE_KEY");
 }
+
+fn register_reason_fixture(dir: &std::path::Path, origin: &str, mut cli: std::process::Command) {
+    let spec = json!({
+        "openapi":"3.0.3", "info":{"title":"Demo","version":"1"},
+        "servers":[{"url":origin}],
+        "components":{"securitySchemes":{"auth":{"type":"http","scheme":"bearer",
+            "x-aperture-secret":{"source":"env","name":"DEMO_AUTH"}}}},
+        "security":[{"auth":[]}],
+        "paths":{"/items":{"post":{"tags":["items"],"operationId":"apply",
+            "responses":{"422":{"description":"Invalid"}}}}}
+    });
+    std::fs::write(dir.join("api.json"), spec.to_string()).unwrap();
+    assert!(cli
+        .args(["config", "api", "add", "demo", "api.json"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+}
+
+#[tokio::test]
+async fn trusted_reasons_use_only_local_text_and_keep_the_body_hidden() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cli = || {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_aperture"));
+        cmd.current_dir(dir.path())
+            .env("APERTURE_CONFIG_DIR", dir.path().join("config"))
+            .env("DEMO_AUTH", "example-credential");
+        cmd
+    };
+    register_reason_fixture(dir.path(), &server.uri(), cli());
+    let rule = format!(
+        r#"[[api_configs.demo.error_reasons]]
+origin = "{}"
+operation_id = "apply"
+status = 422
+pointer = "/error/code"
+codes = {{ INVALID_ITEM = "Check item selection" }}
+"#,
+        server.uri()
+    );
+    let path = dir.path().join("config/config.toml");
+    let send = |structured: bool| {
+        let mut cmd = cli();
+        if structured {
+            cmd.arg("--json-errors");
+        }
+        let output = cmd
+            .args([
+                "api",
+                "--no-proxy",
+                "--retry",
+                "0",
+                "demo",
+                "items",
+                "apply",
+            ])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stdout.is_empty());
+        let err = String::from_utf8(output.stderr).unwrap();
+        assert!(!err.contains("example-credential"));
+        assert!(!err.contains("server-message"));
+        err
+    };
+    let response = json!({"error":{"code":"INVALID_ITEM","message":"server-message"},"echo":"example-credential"});
+    Mock::given(wiremock::matchers::header(
+        "authorization",
+        "Bearer example-credential",
+    ))
+    .respond_with(ResponseTemplate::new(422).set_body_json(&response))
+    .mount(&server)
+    .await;
+    for config in [
+        String::new(),
+        rule.replace("demo.", "other."),
+        rule.replace("apply", "inspect"),
+        rule.replace("status = 422", "status = 400"),
+        rule.replace(&server.uri(), "https://example.invalid"),
+        rule.replace("INVALID_ITEM", "OTHER"),
+        rule.replace("Check item selection", "example-credential"),
+        rule.repeat(2),
+    ] {
+        std::fs::write(&path, config).unwrap();
+        let err = send(true);
+        assert!(err.contains("omitted") && !err.contains("INVALID_ITEM"));
+    }
+    std::fs::write(&path, &rule).unwrap();
+    let human = send(false);
+    assert!(human.contains("INVALID_ITEM") && human.contains("Check item selection"));
+    let error: serde_json::Value = serde_json::from_str(&send(true)).unwrap();
+    assert_eq!(error["details"]["status"], 422);
+    assert_eq!(
+        error["details"]["response_body"],
+        "<authenticated response body omitted>"
+    );
+    assert_eq!(error["details"]["reason_code"], "INVALID_ITEM");
+    assert_eq!(error["details"]["reason_message"], "Check item selection");
+    for template in [
+        ResponseTemplate::new(422).set_body_string(response.to_string()),
+        ResponseTemplate::new(422).set_body_raw(
+            format!("{response}{}", " ".repeat(4096)),
+            "application/json",
+        ),
+        ResponseTemplate::new(422).set_body_raw(
+            r#"{"error":{"code":"INVALID_ITEM","code":"INVALID_ITEM"}}"#,
+            "application/json",
+        ),
+        ResponseTemplate::new(422).set_body_json(json!({"error":{"code":42}})),
+        ResponseTemplate::new(422).set_body_json(json!({"error":{"code":"example-credential"}})),
+    ] {
+        server.reset().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(template)
+            .mount(&server)
+            .await;
+        let err = send(true);
+        assert!(err.contains("omitted") && !err.contains("reason_code"));
+    }
+}

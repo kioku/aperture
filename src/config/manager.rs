@@ -3,7 +3,7 @@ use crate::cache::metadata::CacheMetadataManager;
 use crate::cache::models::CachedSecurityScheme;
 use crate::config::context_name::ApiContextName;
 use crate::config::fetch_auth::{DownloadCredentials, FetchAuth, FetchAuthArgs};
-use crate::config::models::{ApertureSecret, ApiConfig, GlobalConfig, SecretSource};
+use crate::config::models::{ApertureSecret, GlobalConfig, SecretSource};
 use crate::config::url_resolver::BaseUrlResolver;
 use crate::constants;
 use crate::engine::loader;
@@ -96,17 +96,7 @@ impl<F: FileSystem> ConfigManager<F> {
         fetch_auth: Option<FetchAuth>,
     ) -> Result<(), Error> {
         let mut config = self.load_global_config()?;
-        let api_config = config
-            .api_configs
-            .entry(api_name.to_string())
-            .or_insert_with(|| ApiConfig {
-                fetch_auth: None,
-                base_url_override: None,
-                environment_urls: HashMap::new(),
-                strict_mode: false,
-                secrets: HashMap::new(),
-                command_mapping: None,
-            });
+        let api_config = config.api_configs.entry(api_name.to_string()).or_default();
         api_config.strict_mode = strict;
         api_config.fetch_auth = fetch_auth;
         self.save_global_config(&config)?;
@@ -916,17 +906,7 @@ impl<F: FileSystem> ConfigManager<F> {
         let mut config = self.load_global_config()?;
 
         // Get or create API config
-        let api_config = config
-            .api_configs
-            .entry(api_name.to_string())
-            .or_insert_with(|| ApiConfig {
-                fetch_auth: None,
-                base_url_override: None,
-                environment_urls: HashMap::new(),
-                strict_mode: false,
-                secrets: HashMap::new(),
-                command_mapping: None,
-            });
+        let api_config = config.api_configs.entry(api_name.to_string()).or_default();
 
         // Set the URL
         if let Some(env) = environment {
@@ -1108,17 +1088,7 @@ impl<F: FileSystem> ConfigManager<F> {
         let mut config = self.load_global_config()?;
 
         // Get or create API config
-        let api_config = config
-            .api_configs
-            .entry(api_name.to_string())
-            .or_insert_with(|| ApiConfig {
-                fetch_auth: None,
-                base_url_override: None,
-                environment_urls: HashMap::new(),
-                strict_mode: false,
-                secrets: HashMap::new(),
-                command_mapping: None,
-            });
+        let api_config = config.api_configs.entry(api_name.to_string()).or_default();
 
         // Set the secret
         api_config.secrets.insert(
@@ -1320,17 +1290,7 @@ impl<F: FileSystem> ConfigManager<F> {
         self.ensure_spec_exists(api_name)?;
 
         let mut config = self.load_global_config()?;
-        let api_config = config
-            .api_configs
-            .entry(api_name.to_string())
-            .or_insert_with(|| ApiConfig {
-                fetch_auth: None,
-                base_url_override: None,
-                environment_urls: HashMap::new(),
-                strict_mode: false,
-                secrets: HashMap::new(),
-                command_mapping: None,
-            });
+        let api_config = config.api_configs.entry(api_name.to_string()).or_default();
         if api_config.command_mapping.is_none() {
             api_config.command_mapping = Some(crate::config::models::CommandMapping::default());
         }

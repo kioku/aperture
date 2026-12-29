@@ -213,6 +213,34 @@ aperture api my-api --proxy "http://other-proxy.example:8080" users list
 aperture api my-api --no-proxy users list
 ```
 
+## Trusted error reasons
+
+Authenticated HTTP errors hide the response body. To distinguish known 4xx
+failures, add a local rule to `config.toml` for one API, canonical origin
+(scheme, host and non-default port, no trailing slash), operation ID and status.
+
+```toml
+[[api_configs.demo.error_reasons]]
+origin = "https://api.example.com"
+operation_id = "createItem"
+status = 422
+pointer = "/error/code"
+codes = { INVALID_ITEM = "Check the selected item", ITEM_LOCKED = "Unlock the item first" }
+```
+
+For `{"error":{"code":"ITEM_LOCKED"}}`, human output includes the configured
+code and message. With `--json-errors`, read `details.reason_code` and
+`details.reason_message`. The status, exit code and body omission stay unchanged.
+Use only public, non-sensitive labels. The server can select any configured
+label, so treat it as a diagnostic and reconcile writes before retrying.
+
+Only a single matching rule and a JSON object up to 4096 bytes with one
+`application/json` content type (optional `charset=utf-8`) qualify. The JSON
+Pointer must select a string in the local map. Codes are 1–64 ASCII letters,
+digits, dots, underscores or hyphens. Messages are single-line text up to 160
+bytes. Missing, unknown, malformed or duplicate values keep the usual omission.
+OpenAPI documents cannot add rules. Server messages are never copied.
+
 ## Secret Management
 
 See [Security Model](security.md) for complete documentation.
