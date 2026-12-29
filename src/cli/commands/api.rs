@@ -67,7 +67,10 @@ struct ApiCommandContext {
     global_config: Option<GlobalConfig>,
 }
 
-fn load_api_command_context(context: &str) -> Result<ApiCommandContext, Error> {
+fn load_api_command_context(
+    context: &str,
+    config: Option<&GlobalConfig>,
+) -> Result<ApiCommandContext, Error> {
     let config_dir = if let Ok(dir) = std::env::var(constants::ENV_APERTURE_CONFIG_DIR) {
         PathBuf::from(dir)
     } else {
@@ -75,8 +78,11 @@ fn load_api_command_context(context: &str) -> Result<ApiCommandContext, Error> {
     };
     let cache_dir = config_dir.join(constants::DIR_CACHE);
 
-    let manager = ConfigManager::with_fs(OsFileSystem, config_dir.clone());
-    let global_config = manager.load_global_config().ok();
+    let global_config = config.cloned().or_else(|| {
+        ConfigManager::with_fs(OsFileSystem, config_dir.clone())
+            .load_global_config()
+            .ok()
+    });
 
     let spec = loader::load_cached_spec(&cache_dir, context).map_err(|e| match e {
         Error::Io(_) => Error::spec_not_found(context),
@@ -617,7 +623,20 @@ fn handle_parse_error_with_examples_fallback(
 }
 
 pub async fn execute_api_command(context: &str, args: Vec<String>, cli: &Cli) -> Result<(), Error> {
-    let command_context = load_api_command_context(context)?;
+    execute_api_command_with_config(context, args, cli, None).await
+}
+
+/// Execute using the configuration already loaded by the dispatcher.
+///
+/// # Errors
+/// Returns the same errors as [`execute_api_command`].
+pub async fn execute_api_command_with_config(
+    context: &str,
+    args: Vec<String>,
+    cli: &Cli,
+    config: Option<&GlobalConfig>,
+) -> Result<(), Error> {
+    let command_context = load_api_command_context(context, config)?;
     let execution = require_execution_flags(cli)?;
 
     if execution.describe_json {
@@ -659,7 +678,7 @@ pub async fn execute_api_command(context: &str, args: Vec<String>, cli: &Cli) ->
         &matches,
         cli,
         execution,
-        command_context.global_config.clone(),
+        command_context.global_config,
     )
     .await
 }
@@ -740,6 +759,16 @@ fn configure_batch(
     Ok(())
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("Batch failed. See the operation summary.")]
+struct ReportedFailure;
+
+/// The command already emitted its failure summary. Avoid a second diagnostic.
+#[must_use]
+pub fn is_reported_failure(error: &Error) -> bool {
+    matches!(error, Error::Anyhow(inner) if inner.is::<ReportedFailure>())
+}
+
 fn render_batch_json_summary(
     result: &crate::batch::BatchResult,
     execution: &ExecutionFlags,
@@ -782,7 +811,7 @@ fn render_batch_json_summary(
     write_stdout_line(&json_output)?;
     if result.failure_count > 0 {
         crate::cli::errors::print_json_warnings();
-        std::process::exit(1);
+        return Err(Error::Anyhow(ReportedFailure.into()));
     }
     Ok(())
 }
@@ -817,11 +846,25 @@ fn render_batch_text_summary(
         ))?;
     }
 
-    std::process::exit(1);
+    Err(Error::Anyhow(ReportedFailure.into()))
 }
 
 /// Execute a command using shortcut resolution
 pub async fn execute_shortcut_command(
+    manager: &ConfigManager<OsFileSystem>,
+    args: Vec<String>,
+    api_filter: Option<&str>,
+    cli: &Cli,
+) -> Result<(), Error> {
+    execute_shortcut_command_with_config(None, manager, args, api_filter, cli).await
+}
+
+/// Resolve a shortcut using an existing configuration snapshot.
+///
+/// # Errors
+/// Returns the same errors as [`execute_shortcut_command`].
+pub async fn execute_shortcut_command_with_config(
+    config: Option<&GlobalConfig>,
     manager: &ConfigManager<OsFileSystem>,
     args: Vec<String>,
     api_filter: Option<&str>,
@@ -849,7 +892,7 @@ pub async fn execute_shortcut_command(
 
     let mut resolver = ShortcutResolver::new();
     resolver.index_specs(&all_specs);
-    handle_shortcut_resolution(&resolver, args, cli, &output).await
+    handle_shortcut_resolution(config, &resolver, args, cli, &output).await
 }
 
 fn load_shortcut_specs(
@@ -883,6 +926,7 @@ fn load_shortcut_specs(
 }
 
 async fn handle_shortcut_resolution(
+    config: Option<&GlobalConfig>,
     resolver: &ShortcutResolver,
     args: Vec<String>,
     cli: &Cli,
@@ -902,7 +946,7 @@ async fn handle_shortcut_resolution(
                 Vec::new()
             };
             let final_args = [operation_args, user_args].concat();
-            execute_api_command(context, final_args, cli).await
+            execute_api_command_with_config(context, final_args, cli,config).await
         }
         ResolutionResult::Ambiguous(matches) => Err(Error::validation_error(
             resolver.format_ambiguous_suggestions(&matches),
