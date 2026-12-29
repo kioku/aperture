@@ -105,7 +105,7 @@ pub struct ExecutionFlags {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Read JSON or YAML from PATH or - for stdin. Use --batch-strict for preflight. See --describe-json --jq .batch"
+        help = "Read JSON or YAML from PATH or - for stdin. Use --batch-strict for preflight. Example: --describe-json --jq .batch.quickstart"
     )]
     pub batch_file: Option<String>,
 

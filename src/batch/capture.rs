@@ -21,18 +21,27 @@ pub fn extract_captures(
     response_body: &str,
     store: &mut VariableStore,
 ) -> Result<(), Error> {
+    extract_selected(operation, response_body, store, |_, _| Ok(()))
+}
+
+pub(super) fn extract_selected(
+    operation: &BatchOperation,
+    response_body: &str,
+    store: &mut VariableStore,
+    mut record: impl FnMut(&str, &str) -> Result<(), Error>,
+) -> Result<(), Error> {
     let op_id = operation.id.as_deref().unwrap_or("<unnamed>");
 
     if let Some(captures) = &operation.capture {
         for (var_name, jq_query) in captures {
-            let value = run_jq_capture(op_id, var_name, jq_query, response_body)?;
+            let value = run_jq_capture(op_id, var_name, jq_query, response_body, &mut record)?;
             store.scalars.insert(var_name.clone(), value);
         }
     }
 
     if let Some(appends) = &operation.capture_append {
         for (list_name, jq_query) in appends {
-            let value = run_jq_capture(op_id, list_name, jq_query, response_body)?;
+            let value = run_jq_capture(op_id, list_name, jq_query, response_body, &mut record)?;
             store
                 .lists
                 .entry(list_name.clone())
@@ -53,6 +62,7 @@ fn run_jq_capture(
     var_name: &str,
     jq_query: &str,
     response_body: &str,
+    record: &mut impl FnMut(&str, &str) -> Result<(), Error>,
 ) -> Result<String, Error> {
     let raw = apply_jq_filter(response_body, jq_query)
         .map_err(|e| Error::batch_capture_failed(operation_id, var_name, e.to_string()))?;
@@ -76,6 +86,7 @@ fn run_jq_capture(
         ));
     }
 
+    record(var_name, trimmed)?;
     Ok(value)
 }
 

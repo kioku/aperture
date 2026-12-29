@@ -206,6 +206,10 @@ fn batch_operation_fields() -> Vec<BatchFieldInfo> {
             description: "Allow retrying non-idempotent requests without an idempotency key.".into(),
         },
         BatchFieldInfo {
+            name:"body".into(), field_type:"JSON".into(),required:false,
+            description:"Strict mode. Whole-value {{name}} references preserve JSON types and escaping. Conflicts with body flags and body_file.".into(),
+        },
+        BatchFieldInfo {
             name: "body_file".into(),
             field_type: "string".into(),
             required: false,
@@ -220,9 +224,15 @@ fn serialize_batch<S: serde::Serializer>(
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     use serde::ser::SerializeStruct;
-    let mut info = serializer.serialize_struct("BatchCapabilityInfo", 5)?;
+    let mut info = serializer.serialize_struct("BatchCapabilityInfo", 7)?;
     info.serialize_field("file_formats", &batch.file_formats)?;
     info.serialize_field("stdin", "--batch-file -")?;
+    info.serialize_field("quickstart", &serde_json::json!({
+        "flags":["--json-errors","api","--batch-strict","--retry","0","--batch-file","-","<api>"],
+        "example":{"operations":[{"id":"read","args":["items","list-items"],"capture":{"first":".items[0].id"}}],"outputs":["first"]},
+        "hint":"Replace sample args with discovered commands. Pipe JSON on stdin. Use --jq .outputs for selected values only."
+    }))?;
+    info.serialize_field("outputs", "Optional top-level array of capture names. Requires strict mode and --json-errors. Returns typed values only on success. Omit sensitive fields.")?;
     info.serialize_field(
         "filters",
         if cfg!(feature = "jq") {
