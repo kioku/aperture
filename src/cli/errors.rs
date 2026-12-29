@@ -16,18 +16,37 @@
 use crate::constants;
 use crate::error::Error;
 
+#[derive(serde::Serialize)]
+struct Diagnostic {
+    #[serde(flatten)]
+    error: crate::error::JsonError,
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    warnings: std::collections::BTreeSet<&'static str>,
+}
+
 /// Prints an error message, either as JSON or user-friendly format.
 pub fn print_error_with_json(error: &Error, json_format: bool) {
     if !json_format {
         print_error(error);
         return;
     }
-    let json_error = error.to_json();
+    let json_error = Diagnostic {
+        error: error.to_json(),
+        warnings: super::tracing_init::take_warnings(),
+    };
     let Ok(json_output) = serde_json::to_string_pretty(&json_error) else {
         print_error(error);
         return;
     };
     eprintln!("{json_output}");
+}
+
+/// Successful commands and batch summaries already own stdout.
+pub fn print_json_warnings() {
+    let warnings = super::tracing_init::take_warnings();
+    if !warnings.is_empty() {
+        eprintln!("{}", serde_json::json!({"warnings": warnings}));
+    }
 }
 
 /// Prints a user-friendly error message with context and suggestions.

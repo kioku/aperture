@@ -1,24 +1,48 @@
 //! Tracing/logging initialization for the CLI.
 
+use std::{collections::BTreeSet, sync::Mutex};
 use tracing_subscriber::EnvFilter;
+
+// One invocation per process. Keep only static warning codes, never trace
+// fields, which may contain URLs or user input. Repeated retries coalesce.
+static WARNINGS: Mutex<BTreeSet<&'static str>> = Mutex::new(BTreeSet::new());
+
+fn record_warning(code: &'static str) {
+    if let Ok(mut warnings) = WARNINGS.lock() {
+        warnings.insert(code);
+    }
+}
+
+pub(crate) fn take_warnings() -> BTreeSet<&'static str> {
+    WARNINGS
+        .lock()
+        .map(|mut codes| std::mem::take(&mut *codes))
+        .unwrap_or_default()
+}
+
+struct JsonWarnings;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for JsonWarnings {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if let Some(code) = event.metadata().name().strip_prefix("aperture.") {
+            record_warning(code);
+        }
+    }
+}
 
 /// Wrapper type to write logs to file or stderr.
 struct FileOrStderr {
-    file: Option<std::sync::Mutex<std::fs::File>>,
+    file: Option<std::fs::File>,
 }
 
 impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for FileOrStderr {
     type Writer = Box<dyn std::io::Write + 'a>;
 
     fn make_writer(&'a self) -> Self::Writer {
-        self.file
-            .as_ref()
-            .and_then(|mutex| mutex.lock().ok())
-            .and_then(|file| file.try_clone().ok())
-            .map_or_else(
-                || Box::new(std::io::stderr()) as Self::Writer,
-                |cloned| Box::new(cloned) as Self::Writer,
-            )
+        match &self.file {
+            Some(file) => Box::new(file),
+            None => Box::new(std::io::stderr()),
+        }
     }
 }
 
@@ -37,16 +61,17 @@ fn resolve_log_format() -> String {
     std::env::var("APERTURE_LOG_FORMAT").map_or_else(|_| "text".to_string(), |s| s.to_lowercase())
 }
 
-fn resolve_writer() -> FileOrStderr {
+fn resolve_writer(json_errors: bool) -> FileOrStderr {
     use std::fs::OpenOptions;
-    use std::sync::Mutex;
 
     std::env::var("APERTURE_LOG_FILE").ok().map_or_else(
         || FileOrStderr { file: None },
         |path| match OpenOptions::new().create(true).append(true).open(&path) {
-            Ok(file) => FileOrStderr {
-                file: Some(Mutex::new(file)),
-            },
+            Ok(file) => FileOrStderr { file: Some(file) },
+            Err(_) if json_errors => {
+                record_warning("log_file_unavailable");
+                FileOrStderr { file: None }
+            }
             Err(e) => {
                 // Tracing is not yet initialized; eprintln! is the only output channel available.
                 // ast-grep-ignore: no-println
@@ -105,22 +130,34 @@ fn init_text_subscriber(env_filter: EnvFilter, writer: FileOrStderr) {
 
 /// Initialize tracing-subscriber for request/response logging.
 pub fn init_tracing(verbosity: u8) {
+    init_cli_tracing(verbosity, false);
+}
+
+/// Reserve stderr for a single structured document in JSON error mode.
+pub fn init_cli_tracing(verbosity: u8, json_errors: bool) {
     let log_level_str = resolve_log_level(verbosity);
     let env_filter = EnvFilter::try_new(&log_level_str)
         .or_else(|_| EnvFilter::try_new("error"))
         .unwrap_or_else(|_| EnvFilter::new("error"));
 
     let log_format = resolve_log_format();
-    if log_format != "json" && log_format != "text" {
-        // Tracing is not yet initialized; eprintln! is the only output channel available.
-        // ast-grep-ignore: no-println
-        eprintln!(
-            "Warning: Unrecognized APERTURE_LOG_FORMAT '{log_format}'. Valid values: 'json', 'text'. Using 'text'."
-        );
+    match log_format.as_str() {
+        "json" | "text" => {}
+        _ if json_errors => record_warning("invalid_log_format"),
+        _ => {
+            // ast-grep-ignore: no-println
+            eprintln!(
+                "Warning: Unrecognized APERTURE_LOG_FORMAT '{log_format}'. Valid values: 'json', 'text'. Using 'text'."
+            );
+        }
     }
 
-    let writer = resolve_writer();
-
+    let writer = resolve_writer(json_errors);
+    if json_errors && writer.file.is_none() {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        diagnostic_registry(env_filter).with(JsonWarnings).init();
+        return;
+    }
     match log_format.as_str() {
         "json" => init_json_subscriber(env_filter, writer),
         _ => init_text_subscriber(env_filter, writer),

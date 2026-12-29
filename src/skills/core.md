@@ -139,6 +139,8 @@ JSON is the default normal response format. Use `--format yaml` or `--format tab
 
 Use `--quiet` to suppress informational output and `--json-errors` for machine-readable failures. Check the process exit status, stdout data, and stderr errors separately. A successful process does not by itself prove that the intended remote state was reached.
 
+With `--json-errors`, retry warnings appear as distinct codes in the error object's optional `warnings` array. For example, `retry_disabled_non_idempotent` means the request was attempted without automatic retries. Check remote state before repeating it. For successful calls or batch summaries, any warning codes appear in a separate JSON object on stderr. Use `APERTURE_LOG_FILE` for detailed tracing. When that file opens, trace warnings go there instead.
+
 ```sh
 aperture --quiet --json-errors api --no-cache myapi items get-item --id 123
 aperture api --jq '.id' myapi items get-item --id 123

@@ -337,13 +337,12 @@ async fn execute_paginated_api_runtime(
     output_format: crate::cli::OutputFormat,
 ) -> Result<(), Error> {
     if jq_filter.is_some() {
-        tracing::warn!(
-            "--jq is ignored with --auto-paginate; \
+        tracing::warn!(name: "aperture.pagination_ignores_jq", "--jq is ignored with --auto-paginate; \
              pipe NDJSON output through an external jq process instead"
         );
     }
     if !matches!(output_format, crate::cli::OutputFormat::Json) {
-        tracing::warn!("--format is ignored with --auto-paginate; output is always NDJSON");
+        tracing::warn!(name: "aperture.pagination_ignores_format", "--format is ignored with --auto-paginate; output is always NDJSON");
     }
 
     let mut stdout = std::io::stdout();
@@ -673,8 +672,21 @@ pub async fn execute_batch_operations(
 ) -> Result<(), Error> {
     let global_config =
         crate::cli::translate::resolve_execution_defaults(execution, global_config.cloned());
-    let batch_file =
+    let mut batch_file =
         BatchProcessor::parse_batch_file(std::path::Path::new(batch_file_path)).await?;
+    // Explicit operation policy wins over invocation flags, then persisted
+    // defaults. Never opt a whole batch into forced non-idempotent retries.
+    for operation in &mut batch_file.operations {
+        operation.retry = operation.retry.or(execution.retry);
+        operation.retry_delay = operation
+            .retry_delay
+            .take()
+            .or_else(|| execution.retry_delay.clone());
+        operation.retry_max_delay = operation
+            .retry_max_delay
+            .take()
+            .or_else(|| execution.retry_max_delay.clone());
+    }
     let batch_config = BatchConfig {
         max_concurrency: execution.batch_concurrency,
         rate_limit: execution.batch_rate_limit,
@@ -736,6 +748,7 @@ fn render_batch_json_summary(
     };
     write_stdout_line(&json_output)?;
     if result.failure_count > 0 {
+        crate::cli::errors::print_json_warnings();
         std::process::exit(1);
     }
     Ok(())
@@ -828,7 +841,9 @@ fn load_shortcut_specs(
             Ok(spec) => {
                 all_specs.insert(spec_name.clone(), spec);
             }
-            Err(e) => tracing::warn!(spec = spec_name, error = %e, "could not load spec"),
+            Err(e) => {
+                tracing::warn!(name: "aperture.spec_load_failed", spec = spec_name, error = %e, "could not load spec");
+            }
         }
     }
     Ok(all_specs)

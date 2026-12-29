@@ -8,7 +8,8 @@ use aperture_cli::output::Output;
 use clap::{CommandFactory, FromArgMatches};
 use std::path::PathBuf;
 
-#[tokio::main]
+// The CLI drives one command. Async batch requests still overlap on this runtime.
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     #[cfg(not(windows))]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -19,7 +20,6 @@ async fn main() {
     if print_build_info(&cli.command) {
         return;
     }
-    aperture_cli::cli::tracing_init::init_tracing(cli.verbosity);
     let json_errors = cli.json_errors;
 
     let manager = config_manager(json_errors);
@@ -32,11 +32,15 @@ async fn main() {
         cli.json_errors = config.agent_defaults.json_errors;
     }
     let json_errors = cli.json_errors;
+    aperture_cli::cli::tracing_init::init_cli_tracing(cli.verbosity, json_errors);
     let output = Output::new(cli.quiet, json_errors);
 
     if let Err(e) = run_command(cli, &manager, &output).await {
         aperture_cli::cli::errors::print_error_with_json(&e, json_errors);
         std::process::exit(1);
+    }
+    if json_errors {
+        aperture_cli::cli::errors::print_json_warnings();
     }
 }
 

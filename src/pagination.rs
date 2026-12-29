@@ -122,8 +122,7 @@ fn resolve_pagination_state(
         .unwrap_or(20);
 
     if matches!(operation.pagination.strategy, PaginationStrategy::None) {
-        tracing::warn!(
-            operation_id = %call.operation_id,
+        tracing::warn!(name: "aperture.pagination_metadata_missing", operation_id = %call.operation_id,
             "No pagination metadata detected for this operation; executing once. \
              Consider adding x-aperture-pagination to the spec."
         );
