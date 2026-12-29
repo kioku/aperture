@@ -2,6 +2,7 @@ pub mod capture;
 pub mod graph;
 mod header_provenance;
 pub mod interpolation;
+mod strict;
 
 use crate::cache::models::CachedSpec;
 use crate::config::models::GlobalConfig;
@@ -208,6 +209,7 @@ struct BatchRequestPolicy {
 
 /// Batch processor for executing multiple API operations
 pub struct BatchProcessor {
+    receipts: Vec<strict::Receipt>,
     config: BatchConfig,
     proxy_override: ProxyOverride,
     no_validate_parameters: bool,
@@ -248,6 +250,7 @@ impl BatchProcessor {
 
         Self {
             config,
+            receipts: Vec::new(),
             http_clients: crate::engine::executor::HttpClientPool::default(),
             proxy_override,
             no_validate_parameters: false,
@@ -404,18 +407,22 @@ impl BatchProcessor {
                 limiter.until_ready().await;
             }
 
-            let result = Self::run_dependent_operation(
-                spec,
-                operation,
-                &mut store,
-                global_config,
-                base_url,
-                dry_run,
-                self.config.show_progress,
-                request_policy.clone(),
-                http_clients.clone(),
-            )
-            .await;
+            let result = self
+                .record_operation(
+                    idx,
+                    Self::run_dependent_operation(
+                        spec,
+                        operation,
+                        &mut store,
+                        global_config,
+                        base_url,
+                        dry_run,
+                        self.config.show_progress,
+                        request_policy.clone(),
+                        http_clients.clone(),
+                    ),
+                )
+                .await;
 
             let failed = !result.success;
             results[idx] = Some(result);
@@ -681,23 +688,27 @@ impl BatchProcessor {
         let http_clients = &http_clients;
         let mut indexed_results = stream::iter(batch_file.operations.into_iter().enumerate())
             .map(|(index, operation)| async move {
-                let result = Self::execute_batch_operation_task(
-                    spec,
-                    operation,
-                    global_config,
-                    base_url,
-                    dry_run,
-                    output_format,
-                    jq_filter,
-                    &self.semaphore,
-                    self.rate_limiter.as_ref(),
-                    self.config.show_progress,
-                    self.config.suppress_output,
-                    index,
-                    request_policy.clone(),
-                    http_clients.clone(),
-                )
-                .await;
+                let result = self
+                    .record_operation(
+                        index,
+                        Self::execute_batch_operation_task(
+                            spec,
+                            operation,
+                            global_config,
+                            base_url,
+                            dry_run,
+                            output_format,
+                            jq_filter,
+                            &self.semaphore,
+                            self.rate_limiter.as_ref(),
+                            self.config.show_progress,
+                            self.config.suppress_output,
+                            index,
+                            request_policy.clone(),
+                            http_clients.clone(),
+                        ),
+                    )
+                    .await;
                 (index, result)
             })
             .buffer_unordered(self.config.max_concurrency)

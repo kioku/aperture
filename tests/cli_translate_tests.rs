@@ -146,6 +146,7 @@ fn base_execution_flags() -> ExecutionFlags {
         format: OutputFormat::Json,
         jq: None,
         batch_file: None,
+        batch_strict: false,
         batch_concurrency: 5,
         timeout_secs: None,
         batch_rate_limit: None,

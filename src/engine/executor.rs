@@ -661,11 +661,13 @@ async fn send_request(
 ) -> Result<HttpResponseBytes, Error> {
     let start_time = std::time::Instant::now();
     // Remove only the URL: native error classification and typed causes survive.
+    super::dispatch::started();
     let mut response = request
         .send()
         .await
         .map_err(|error| Error::Network(error.without_url()))?;
     let status = response.status();
+    super::dispatch::responded(status.as_u16());
     let duration_ms = start_time.elapsed().as_millis();
     let mut response_headers_map = reqwest::header::HeaderMap::new();
     for (name, value) in response.headers() {
