@@ -67,7 +67,7 @@ pub struct BatchConfig {
     pub max_concurrency: usize,
     /// Rate limit: requests per second
     pub rate_limit: Option<u32>,
-    /// Whether to continue processing if a request fails
+    /// Admit new independent operations after failure. Already admitted calls finish.
     pub continue_on_error: bool,
     /// Whether to show progress during processing
     pub show_progress: bool,
@@ -312,8 +312,9 @@ impl BatchProcessor {
     ///
     /// Returns an error if:
     /// - The dependency graph is invalid (cycles, missing refs)
-    /// - Any operation fails in dependent mode (atomic execution)
     /// - Any operation fails and `continue_on_error` is false in concurrent mode
+    ///
+    /// Dependent failures instead return a report with skipped operations.
     ///
     /// # Panics
     ///
@@ -691,7 +692,9 @@ impl BatchProcessor {
         // Queued operations own no cloned spec, clap tree, or spawned task.
         let request_policy = &request_policy;
         let http_clients = &http_clients;
+        let stopped = &std::sync::atomic::AtomicBool::new(false);
         let mut indexed_results = stream::iter(batch_file.operations.into_iter().enumerate())
+            .take_while(|_| std::future::ready(!stopped.load(std::sync::atomic::Ordering::Relaxed)))
             .map(|(index, operation)| async move {
                 let result = self
                     .record_operation(
@@ -714,11 +717,17 @@ impl BatchProcessor {
                         ),
                     )
                     .await;
+                if !result.success && !self.config.continue_on_error {
+                    stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 (index, result)
             })
             .buffer_unordered(self.config.max_concurrency)
             .collect::<Vec<_>>()
             .await;
+        if stopped.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(Error::validation_error("Batch stopped after failure. Admitted operations may have completed. Reconcile before retrying"));
+        }
         indexed_results.sort_by_key(|(index, _)| *index);
         let results: Vec<_> = indexed_results
             .into_iter()
