@@ -238,3 +238,53 @@ async fn cloned_context_honors_changed_effective_timeout() {
     );
     server.join().unwrap();
 }
+
+#[tokio::test]
+async fn independent_failure_policy_controls_new_requests() {
+    use aperture_cli::batch::{BatchConfig, BatchFile, BatchOperation, BatchProcessor};
+    for (continue_on_error, concurrency, expected) in [(false, 1, 0), (true, 1, 2), (false, 2, 1)] {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("GET"))
+            .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!({})))
+            .mount(&server)
+            .await;
+        let base = server.uri();
+        let processor = BatchProcessor::new_with_proxy_override(
+            BatchConfig {
+                max_concurrency: concurrency,
+                continue_on_error,
+                show_progress: false,
+                suppress_output: true,
+                ..Default::default()
+            },
+            ProxyOverride::Disable,
+        );
+        let mut names = ["missing", "list-items", "list-items"];
+        names.swap(0, concurrency - 1);
+        let operations = names
+            .map(|name| BatchOperation {
+                args: vec!["items".into(), name.into()],
+                ..Default::default()
+            })
+            .to_vec();
+        let result = processor
+            .execute_batch(
+                &spec(&base),
+                BatchFile {
+                    metadata: None,
+                    operations,
+                },
+                None,
+                None,
+                false,
+                &aperture_cli::cli::OutputFormat::Json,
+                None,
+            )
+            .await;
+        assert_eq!(result.is_ok(), continue_on_error);
+        if continue_on_error {
+            assert_eq!(result.unwrap().success_count, expected);
+        }
+        assert_eq!(server.received_requests().await.unwrap().len(), expected);
+    }
+}

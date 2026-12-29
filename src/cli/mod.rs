@@ -55,6 +55,10 @@ pub struct ExecutionFlags {
     #[arg(long, help = "Show request details without executing")]
     pub dry_run: bool,
 
+    /// Skip declared path, query and header parameter constraint validation
+    #[arg(long)]
+    pub no_validate_parameters: bool,
+
     /// Set the Idempotency-Key header for safe retries
     #[arg(long, value_name = "KEY", help = "Set idempotency key header")]
     pub idempotency_key: Option<String>,
@@ -104,6 +108,14 @@ pub struct ExecutionFlags {
         help = "Path to batch file (JSON or YAML) containing multiple operations"
     )]
     pub batch_file: Option<String>,
+
+    /// Require unique operation IDs and include dispatch status in JSON summaries.
+    #[arg(long, requires = "batch_file")]
+    pub batch_strict: bool,
+
+    /// Collect all cursor GET pages into items and count. Implies strict batch IDs.
+    #[arg(long, requires = "batch_file", value_name = "ID=FIELD")]
+    pub batch_collect: Vec<String>,
 
     /// Maximum concurrent requests for batch operations
     #[arg(

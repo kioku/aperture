@@ -1,6 +1,7 @@
 use aperture_cli::cli::commands::config::validate_api_name;
 use aperture_cli::cli::{Cli, Commands, DiscoveryFormat};
 use aperture_cli::config::manager::ConfigManager;
+use aperture_cli::config::models::GlobalConfig;
 use aperture_cli::constants;
 use aperture_cli::error::Error;
 use aperture_cli::fs::OsFileSystem;
@@ -8,7 +9,8 @@ use aperture_cli::output::Output;
 use clap::{CommandFactory, FromArgMatches};
 use std::path::PathBuf;
 
-#[tokio::main]
+// The CLI drives one command. Async batch requests still overlap on this runtime.
+#[tokio::main(flavor = "current_thread")]
 async fn main() {
     #[cfg(not(windows))]
     let _ = rustls::crypto::ring::default_provider().install_default();
@@ -19,7 +21,6 @@ async fn main() {
     if print_build_info(&cli.command) {
         return;
     }
-    aperture_cli::cli::tracing_init::init_tracing(cli.verbosity);
     let json_errors = cli.json_errors;
 
     let manager = config_manager(json_errors);
@@ -32,11 +33,21 @@ async fn main() {
         cli.json_errors = config.agent_defaults.json_errors;
     }
     let json_errors = cli.json_errors;
+    aperture_cli::cli::tracing_init::init_cli_tracing(cli.verbosity, json_errors);
     let output = Output::new(cli.quiet, json_errors);
 
-    if let Err(e) = run_command(cli, &manager, &output).await {
-        aperture_cli::cli::errors::print_error_with_json(&e, json_errors);
-        std::process::exit(1);
+    match run_command(cli, &manager, &output, &config).await {
+        Ok(()) => {}
+        Err(e) if aperture_cli::cli::commands::api::is_reported_failure(&e) => {
+            std::process::exit(1)
+        }
+        Err(e) => {
+            aperture_cli::cli::errors::print_error_with_json(&e, json_errors);
+            std::process::exit(1);
+        }
+    }
+    if json_errors {
+        aperture_cli::cli::errors::print_json_warnings();
     }
 }
 
@@ -126,9 +137,20 @@ fn run_list_commands(
     aperture_cli::cli::commands::docs::list_commands(&context, format, output)
 }
 
-async fn run_api_command(cli: &Cli, context: &str, args: &[String]) -> Result<(), Error> {
+async fn run_api_command(
+    config: &GlobalConfig,
+    cli: &Cli,
+    context: &str,
+    args: &[String],
+) -> Result<(), Error> {
     let context = validate_api_name(context)?;
-    aperture_cli::cli::commands::api::execute_api_command(&context, args.to_vec(), cli).await
+    aperture_cli::cli::commands::api::execute_api_command_with_config(
+        &context,
+        args.to_vec(),
+        cli,
+        Some(config),
+    )
+    .await
 }
 
 fn run_search_command(
@@ -151,13 +173,15 @@ fn run_search_command(
 }
 
 async fn run_shortcut_command(
+    config: &GlobalConfig,
     manager: &ConfigManager<OsFileSystem>,
     args: &[String],
     api: Option<&str>,
     cli: &Cli,
 ) -> Result<(), Error> {
     let validated_api = api.map(validate_api_name).transpose()?;
-    aperture_cli::cli::commands::api::execute_shortcut_command(
+    aperture_cli::cli::commands::api::execute_shortcut_command_with_config(
+        Some(config),
         manager,
         args.to_vec(),
         validated_api.as_deref(),
@@ -223,13 +247,14 @@ fn run_completion_command(cli: &Cli) -> Option<Result<(), Error>> {
 }
 
 async fn run_user_command(
+    config: &GlobalConfig,
     cli: &Cli,
     manager: &ConfigManager<OsFileSystem>,
     output: &Output,
 ) -> Result<(), Error> {
     match &cli.command {
         Commands::ListCommands { context, format } => run_list_commands(context, format, output),
-        Commands::Api { context, args, .. } => run_api_command(cli, context, args).await,
+        Commands::Api { context, args, .. } => run_api_command(config, cli, context, args).await,
         Commands::Search {
             query,
             api,
@@ -237,7 +262,7 @@ async fn run_user_command(
             format,
         } => run_search_command(manager, query, api.as_deref(), *verbose, format, output),
         Commands::Exec { api, args, .. } => {
-            run_shortcut_command(manager, args, api.as_deref(), cli).await
+            run_shortcut_command(config, manager, args, api.as_deref(), cli).await
         }
         Commands::Docs {
             api,
@@ -268,6 +293,7 @@ async fn run_user_command(
 }
 
 async fn run_non_config_command(
+    config: &GlobalConfig,
     cli: &Cli,
     manager: &ConfigManager<OsFileSystem>,
     output: &Output,
@@ -279,7 +305,7 @@ async fn run_non_config_command(
         return result;
     }
 
-    run_user_command(cli, manager, output).await
+    run_user_command(config, cli, manager, output).await
 }
 
 /// Keep the dispatcher on the heap so its largest command future does not
@@ -288,6 +314,7 @@ fn run_command<'a>(
     cli: Cli,
     manager: &'a ConfigManager<OsFileSystem>,
     output: &'a Output,
+    config: &'a GlobalConfig,
 ) -> impl std::future::Future<Output = Result<(), Error>> + 'a {
     Box::pin(async move {
         use aperture_cli::cli::commands::config;
@@ -297,7 +324,7 @@ fn run_command<'a>(
             return Ok(());
         }
 
-        run_non_config_command(&cli, manager, output).await
+        run_non_config_command(config, &cli, manager, output).await
     })
 }
 
@@ -313,7 +340,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let manager = ConfigManager::with_fs(OsFileSystem, dir.path().into());
         let output = Output::new(true, false);
-        let future = run_command(cli, &manager, &output);
+        let config = GlobalConfig::default();
+        let future = run_command(cli, &manager, &output, &config);
         assert!(
             std::mem::size_of_val(&future) < 1024,
             "command dispatcher must not retain an inline command future"

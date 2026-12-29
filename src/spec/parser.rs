@@ -87,7 +87,7 @@ fn validate_yaml_mapping(values: &serde_yaml::Mapping) -> Result<(), serde_yaml:
 ///
 /// When parsing `OpenAPI` 3.1.x specifications:
 /// - Some 3.1-specific features may be lost or downgraded
-/// - Type arrays become single types
+/// - Only a single supported type paired with null can become nullable
 /// - Webhooks are not supported
 /// - JSON Schema 2020-12 features may not be preserved
 pub fn parse_openapi(content: &str) -> Result<OpenAPI, Error> {
@@ -100,14 +100,14 @@ pub fn parse_openapi(content: &str) -> Result<OpenAPI, Error> {
         .is_some_and(|version| version.starts_with("3.1"));
     #[cfg(feature = "openapi31")]
     {
-        let parsed_openapi_31 = if is_openapi_31 {
-            parse_with_oas3_direct_with_original(&preprocessed.to_string(), content).ok()
-        } else {
-            None
-        };
-
-        if let Some(spec) = parsed_openapi_31 {
-            return Ok(spec);
+        if is_openapi_31 {
+            return parse_with_oas3_direct_with_original(&preprocessed.to_string(), content)
+                .or_else(|_| {
+                    // Retain the direct fallback without echoing parser inputs.
+                    serde_json::from_value(preprocessed).map_err(|_| Error::validation_error(
+                        "Cannot import this OpenAPI 3.1 document. Check schema compatibility with 3.0. Only simple nullable type pairs are supported in type arrays."
+                    ))
+                });
         }
     }
 
@@ -180,7 +180,8 @@ fn parse_with_oas3_direct_with_original(
 /// Decode the restored conversion with the existing compatibility error category.
 #[cfg(feature = "openapi31")]
 fn decode_converted_spec(json: &str, source: &str) -> Result<OpenAPI, Error> {
-    let converted = converted_with_operation_security(json, source)?;
+    let mut converted = converted_with_operation_security(json, source)?;
+    super::normalization::convert_nullable_pairs(&mut converted);
     serde_json::from_value(converted).map_err(|e| {
         Error::validation_error(format!(
             "OpenAPI 3.1 spec contains features incompatible with 3.0: {e}. \

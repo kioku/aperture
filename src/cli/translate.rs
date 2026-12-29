@@ -159,6 +159,18 @@ fn group_name_from_subcommand_path(subcommand_path: &[String]) -> Option<&String
         .and_then(|idx| subcommand_path.get(idx))
 }
 
+/// A scheduling hint only. The resolved request method is checked again before dispatch.
+pub(crate) fn static_batch_read(spec: &CachedSpec, args: &[String]) -> bool {
+    let [group, name, ..] = args else {
+        return false;
+    };
+    let literal = |s: &str| !s.starts_with('-') && !s.contains("{{");
+    literal(group)
+        && literal(name)
+        && resolve_operation_from_path(spec, Some(group), name)
+            .is_some_and(|command| command.method.eq_ignore_ascii_case("GET"))
+}
+
 fn resolve_operation_from_path<'a>(
     spec: &'a CachedSpec,
     group_name: Option<&String>,
@@ -425,6 +437,7 @@ pub fn cli_to_execution_context(
         max_response_bytes: None,
         http_clients: crate::engine::executor::HttpClientPool::default(),
         dry_run: execution.dry_run,
+        no_validate_parameters: execution.no_validate_parameters,
         idempotency_key: execution.idempotency_key.clone(),
         cache_config,
         retry_context,

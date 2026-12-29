@@ -1,16 +1,6 @@
 //! Dynamic clap command tree generator from cached `OpenAPI` specifications.
 //!
-//! # `Box::leak` and `'static` lifetimes
-//!
-//! Clap requires `'static` strings for command and argument names. Since
-//! operation IDs, parameter names, and tag names are determined at runtime
-//! from the `OpenAPI` spec, we use [`Box::leak`] via [`to_static_str`] to
-//! convert owned `String`s into `&'static str`.
-//!
-//! This is the standard pattern for dynamic clap usage and is safe because:
-//! - The CLI binary runs once and exits — leaked memory is reclaimed by the OS.
-//! - Total leaked memory is bounded by the spec size (typically <100KB).
-//! - No long-running process or repeated allocation occurs.
+//! Dynamic names are owned by clap so repeated batch parsing releases them.
 
 use crate::cache::models::{CachedCommand, CachedParameter, CachedSpec};
 use crate::constants;
@@ -19,14 +9,6 @@ use crate::utils::to_kebab_case;
 use clap::{Arg, ArgAction, Command};
 use std::collections::HashMap;
 use std::fmt::Write;
-
-/// Converts a String to a 'static str by leaking it
-///
-/// This is necessary for clap's API which requires 'static strings.
-/// In a CLI context, this is acceptable as the program runs once and exits.
-fn to_static_str(s: String) -> &'static str {
-    Box::leak(s.into_boxed_str())
-}
 
 /// Builds help text with examples for a command.
 fn build_help_text_with_examples(cached_command: &CachedCommand, api_name: &str) -> String {
@@ -133,6 +115,30 @@ pub(crate) fn generate_batch_command_tree(
     ))
 }
 
+/// Build copyable guidance only from a registered context and canonical schema names.
+pub(crate) fn operation_help_hint(
+    spec: &CachedSpec,
+    context: &str,
+    args: &[String],
+) -> Option<String> {
+    let command = select_invocation_command(spec, args).ok()?;
+    let group = to_kebab_case(&effective_group_name(command));
+    let operation = effective_subcommand_name(command);
+    let safe = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with('-')
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    };
+    if ![context, &group, &operation].into_iter().all(safe) {
+        return None;
+    }
+    Some(format!(
+        "Check operation arguments with `aperture api {context} {group} {operation} --help`"
+    ))
+}
+
 /// Resolve canonical/mapped paths and aliases using the execution flag grammar.
 /// Failure is advisory for interactive invocations, which retain full diagnostics.
 fn select_invocation_command<'a>(
@@ -203,7 +209,7 @@ fn generate_tree_for_commands<'a>(
 ) -> Command {
     let mut root_command = with_global_args(
         Command::new(constants::CLI_ROOT_COMMAND)
-            .version(to_static_str(spec.version.clone()))
+            .version(spec.version.clone())
             .about(format!("CLI for {} API", spec.name)),
     );
 
@@ -218,19 +224,18 @@ fn generate_tree_for_commands<'a>(
     // Build subcommands for each group
     for (group_name, commands) in command_groups {
         let group_name_kebab = to_kebab_case(&group_name);
-        let group_name_static = to_static_str(group_name_kebab);
-        let mut group_command = Command::new(group_name_static)
+
+        let mut group_command = Command::new(group_name_kebab)
             .about(format!("{} operations", capitalize_first(&group_name)));
 
         // Add operations as subcommands
         for cached_command in commands {
             let subcommand_name = effective_subcommand_name(cached_command);
-            let subcommand_name_static = to_static_str(subcommand_name);
 
             // Build help text with examples
             let help_text = build_help_text_with_examples(cached_command, api_name);
 
-            let mut operation_command = Command::new(subcommand_name_static).about(help_text);
+            let mut operation_command = Command::new(subcommand_name).about(help_text);
 
             // Add parameters as CLI arguments
             for param in &cached_command.parameters {
@@ -262,10 +267,10 @@ fn generate_tree_for_commands<'a>(
             );
 
             // Apply command mapping: aliases
-            let alias_strs: Vec<&'static str> = cached_command
+            let alias_strs: Vec<String> = cached_command
                 .aliases
                 .iter()
-                .map(|a| to_static_str(to_kebab_case(a)))
+                .map(|a| to_kebab_case(a))
                 .collect();
             if !alias_strs.is_empty() {
                 operation_command = operation_command.visible_aliases(alias_strs);
@@ -288,6 +293,14 @@ fn generate_tree_for_commands<'a>(
 /// Keep operation selection and execution on the same global-flag grammar.
 fn with_global_args(command: Command) -> Command {
     command
+        .arg(
+            Arg::new("no-validate-parameters")
+                .long("no-validate-parameters")
+                .global(true)
+                .hide(true)
+                .help("Skip declared parameter constraint validation")
+                .action(ArgAction::SetTrue),
+        )
         // Add global flags that should be available to all operations
         // These are hidden from subcommand help to reduce noise - they're documented in `aperture --help`
         .arg(
@@ -408,24 +421,24 @@ fn create_path_parameter_arg(
     use_positional_args: bool,
     is_boolean: bool,
 ) -> Arg {
-    let param_name_static = to_static_str(param.name.clone());
-    let arg = Arg::new(param_name_static);
+    let param_name = param.name.clone();
+    let arg = Arg::new(param_name);
 
     if is_boolean {
-        let long_name = to_static_str(to_kebab_case(&param.name));
+        let long_name = to_kebab_case(&param.name);
         arg.long(long_name)
             .help(format!("Path parameter: {}", param.name))
             .required(false)
             .action(ArgAction::SetTrue)
     } else if use_positional_args {
-        let value_name = to_static_str(param.name.to_uppercase());
+        let value_name = param.name.to_uppercase();
         arg.help(format!("{} parameter", param.name))
             .value_name(value_name)
             .required(param.required)
             .action(ArgAction::Set)
     } else {
-        let long_name = to_static_str(to_kebab_case(&param.name));
-        let value_name = to_static_str(param.name.to_uppercase());
+        let long_name = to_kebab_case(&param.name);
+        let value_name = param.name.to_uppercase();
         arg.long(long_name)
             .help(format!("Path parameter: {}", param.name))
             .value_name(value_name)
@@ -435,8 +448,8 @@ fn create_path_parameter_arg(
 }
 
 fn create_scoped_parameter_arg(param: &CachedParameter, is_boolean: bool) -> Arg {
-    let param_name_static = to_static_str(param.name.clone());
-    let long_name = to_static_str(to_kebab_case(&param.name));
+    let param_name = param.name.clone();
+    let long_name = to_kebab_case(&param.name);
     let help = format!(
         "{} {} parameter",
         capitalize_first(&param.location),
@@ -444,7 +457,7 @@ fn create_scoped_parameter_arg(param: &CachedParameter, is_boolean: bool) -> Arg
     );
 
     if is_boolean {
-        Arg::new(param_name_static)
+        Arg::new(param_name)
             .long(long_name)
             .help(help)
             .required(param.required)
@@ -453,8 +466,8 @@ fn create_scoped_parameter_arg(param: &CachedParameter, is_boolean: bool) -> Arg
             .num_args(0..=1)
             .default_missing_value("true")
     } else {
-        let value_name = to_static_str(param.name.to_uppercase());
-        Arg::new(param_name_static)
+        let value_name = param.name.to_uppercase();
+        Arg::new(param_name)
             .long(long_name)
             .help(help)
             .value_name(value_name)
@@ -464,11 +477,11 @@ fn create_scoped_parameter_arg(param: &CachedParameter, is_boolean: bool) -> Arg
 }
 
 fn create_generic_parameter_arg(param: &CachedParameter, is_boolean: bool) -> Arg {
-    let param_name_static = to_static_str(param.name.clone());
-    let long_name = to_static_str(to_kebab_case(&param.name));
+    let param_name = param.name.clone();
+    let long_name = to_kebab_case(&param.name);
 
     if is_boolean {
-        Arg::new(param_name_static)
+        Arg::new(param_name)
             .long(long_name)
             .help(format!("{} parameter", param.name))
             .required(param.required)
@@ -477,8 +490,8 @@ fn create_generic_parameter_arg(param: &CachedParameter, is_boolean: bool) -> Ar
             .num_args(0..=1)
             .default_missing_value("true")
     } else {
-        let value_name = to_static_str(param.name.to_uppercase());
-        Arg::new(param_name_static)
+        let value_name = param.name.to_uppercase();
+        Arg::new(param_name)
             .long(long_name)
             .help(format!("{} parameter", param.name))
             .value_name(value_name)

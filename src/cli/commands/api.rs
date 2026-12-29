@@ -67,7 +67,10 @@ struct ApiCommandContext {
     global_config: Option<GlobalConfig>,
 }
 
-fn load_api_command_context(context: &str) -> Result<ApiCommandContext, Error> {
+fn load_api_command_context(
+    context: &str,
+    config: Option<&GlobalConfig>,
+) -> Result<ApiCommandContext, Error> {
     let config_dir = if let Ok(dir) = std::env::var(constants::ENV_APERTURE_CONFIG_DIR) {
         PathBuf::from(dir)
     } else {
@@ -75,8 +78,11 @@ fn load_api_command_context(context: &str) -> Result<ApiCommandContext, Error> {
     };
     let cache_dir = config_dir.join(constants::DIR_CACHE);
 
-    let manager = ConfigManager::with_fs(OsFileSystem, config_dir.clone());
-    let global_config = manager.load_global_config().ok();
+    let global_config = config.cloned().or_else(|| {
+        ConfigManager::with_fs(OsFileSystem, config_dir.clone())
+            .load_global_config()
+            .ok()
+    });
 
     let spec = loader::load_cached_spec(&cache_dir, context).map_err(|e| match e {
         Error::Io(_) => Error::spec_not_found(context),
@@ -196,6 +202,7 @@ fn render_api_context_landing(context: &str, spec: &CachedSpec) -> Result<(), Er
 const LANDING_INCOMPATIBLE_GLOBAL_FLAGS: &[&str] = &[
     "--json-errors",
     "--dry-run",
+    "--no-validate-parameters",
     "--idempotency-key",
     "--proxy",
     "--no-proxy",
@@ -203,6 +210,8 @@ const LANDING_INCOMPATIBLE_GLOBAL_FLAGS: &[&str] = &[
     "--output-file",
     "--jq",
     "--batch-file",
+    "--batch-strict",
+    "--batch-collect",
     "--batch-concurrency",
     "--batch-rate-limit",
     "--cache",
@@ -249,6 +258,7 @@ async fn execute_api_runtime(
         .or(execution.jq.as_deref());
     let output_format = resolve_output_format(matches, &execution.format);
     let mut ctx = crate::cli::translate::cli_to_execution_context(execution, global_config)?;
+    ctx.no_validate_parameters |= matches.get_flag("no-validate-parameters");
     ctx.server_var_args = crate::cli::translate::extract_server_var_args(matches);
     let call =
         crate::cli::translate::matches_to_operation_call_with_context(spec, matches, Some(&ctx))?;
@@ -335,13 +345,12 @@ async fn execute_paginated_api_runtime(
     output_format: crate::cli::OutputFormat,
 ) -> Result<(), Error> {
     if jq_filter.is_some() {
-        tracing::warn!(
-            "--jq is ignored with --auto-paginate; \
+        tracing::warn!(name: "aperture.pagination_ignores_jq", "--jq is ignored with --auto-paginate; \
              pipe NDJSON output through an external jq process instead"
         );
     }
     if !matches!(output_format, crate::cli::OutputFormat::Json) {
-        tracing::warn!("--format is ignored with --auto-paginate; output is always NDJSON");
+        tracing::warn!(name: "aperture.pagination_ignores_format", "--format is ignored with --auto-paginate; output is always NDJSON");
     }
 
     let mut stdout = std::io::stdout();
@@ -418,6 +427,7 @@ const RESERVED_EXECUTION_FLAGS: &[(&str, bool)] = &[
     ("--api", true),
     ("--describe-json", false),
     ("--dry-run", false),
+    ("--no-validate-parameters", false),
     ("--idempotency-key", true),
     ("--proxy", true),
     ("--no-proxy", false),
@@ -425,6 +435,8 @@ const RESERVED_EXECUTION_FLAGS: &[(&str, bool)] = &[
     ("--output-file", true),
     ("--jq", true),
     ("--batch-file", true),
+    ("--batch-strict", false),
+    ("--batch-collect", true),
     ("--batch-concurrency", true),
     ("--timeout-secs", true),
     ("--max-response-bytes", true),
@@ -590,7 +602,14 @@ fn handle_parse_error_with_examples_fallback(
     }
 
     if !should_attempt_examples_fallback(args, parse_error) {
-        return Err(invalid_dynamic_parse_error(context, args, parse_error));
+        let error = invalid_dynamic_parse_error(context, args, parse_error);
+        let None = find_misplaced_execution_flag_after_operation_path_started(args) else {
+            return Err(error);
+        };
+        let Some(hint) = generator::operation_help_hint(spec, context, args) else {
+            return Err(error);
+        };
+        return Err(error.with_suggestion(&hint));
     }
 
     let relaxed_matches = parse_dynamic_matches_relaxed(context, spec, args, use_positional_args)
@@ -604,7 +623,20 @@ fn handle_parse_error_with_examples_fallback(
 }
 
 pub async fn execute_api_command(context: &str, args: Vec<String>, cli: &Cli) -> Result<(), Error> {
-    let command_context = load_api_command_context(context)?;
+    execute_api_command_with_config(context, args, cli, None).await
+}
+
+/// Execute using the configuration already loaded by the dispatcher.
+///
+/// # Errors
+/// Returns the same errors as [`execute_api_command`].
+pub async fn execute_api_command_with_config(
+    context: &str,
+    args: Vec<String>,
+    cli: &Cli,
+    config: Option<&GlobalConfig>,
+) -> Result<(), Error> {
+    let command_context = load_api_command_context(context, config)?;
     let execution = require_execution_flags(cli)?;
 
     if execution.describe_json {
@@ -646,7 +678,7 @@ pub async fn execute_api_command(context: &str, args: Vec<String>, cli: &Cli) ->
         &matches,
         cli,
         execution,
-        command_context.global_config.clone(),
+        command_context.global_config,
     )
     .await
 }
@@ -663,8 +695,20 @@ pub async fn execute_batch_operations(
 ) -> Result<(), Error> {
     let global_config =
         crate::cli::translate::resolve_execution_defaults(execution, global_config.cloned());
-    let batch_file =
-        BatchProcessor::parse_batch_file(std::path::Path::new(batch_file_path)).await?;
+    let (mut batch_file, guards) = load_batch(batch_file_path, execution).await?;
+    // Explicit operation policy wins over invocation flags, then persisted
+    // defaults. Never opt a whole batch into forced non-idempotent retries.
+    for operation in &mut batch_file.operations {
+        operation.retry = operation.retry.or(execution.retry);
+        operation.retry_delay = operation
+            .retry_delay
+            .take()
+            .or_else(|| execution.retry_delay.clone());
+        operation.retry_max_delay = operation
+            .retry_max_delay
+            .take()
+            .or_else(|| execution.retry_max_delay.clone());
+    }
     let batch_config = BatchConfig {
         max_concurrency: execution.batch_concurrency,
         rate_limit: execution.batch_rate_limit,
@@ -673,7 +717,11 @@ pub async fn execute_batch_operations(
         suppress_output: cli.json_errors,
     };
     let proxy_override = crate::cli::translate::proxy_override_from_execution_flags(execution);
-    let processor = BatchProcessor::new_with_proxy_override(batch_config, proxy_override);
+    let mut processor = BatchProcessor::new_with_proxy_override(batch_config, proxy_override)
+        .with_no_validate_parameters(execution.no_validate_parameters)
+        .summary_only(cli.json_errors);
+    processor.guards = guards;
+    configure_batch(&mut processor, &batch_file, execution)?;
     let result = processor
         .execute_batch(
             spec,
@@ -686,31 +734,82 @@ pub async fn execute_batch_operations(
         )
         .await?;
 
+    processor.check_coverage(&result)?;
     let output = Output::new(cli.quiet, cli.json_errors);
     if cli.json_errors {
-        render_batch_json_summary(&result, execution)?;
+        render_batch_json_summary(&result, execution, &processor)?;
         return Ok(());
     }
 
     render_batch_text_summary(&result, &output)
 }
 
+async fn load_batch(
+    path: &str,
+    execution: &ExecutionFlags,
+) -> Result<(crate::batch::BatchFile, crate::batch::Guards), Error> {
+    let path = std::path::Path::new(path);
+    if execution.batch_strict || !execution.batch_collect.is_empty() {
+        crate::batch::preflight::load(path).await
+    } else {
+        BatchProcessor::parse_batch_file(path)
+            .await
+            .map(|file| (file, crate::batch::Guards::new()))
+    }
+}
+
+fn configure_batch(
+    processor: &mut BatchProcessor,
+    batch: &crate::batch::BatchFile,
+    execution: &ExecutionFlags,
+) -> Result<(), Error> {
+    if execution.auto_paginate {
+        return Err(Error::validation_error("--auto-paginate does not apply to batch operations. Use --batch-collect ID=FIELD for cursor GETs"));
+    }
+    if execution.batch_strict || !execution.batch_collect.is_empty() {
+        processor.require_ids(batch)?;
+        processor.configure_collection(batch, &execution.batch_collect)?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("Batch failed. See the operation summary.")]
+struct ReportedFailure;
+
+/// The command already emitted its failure summary. Avoid a second diagnostic.
+#[must_use]
+pub fn is_reported_failure(error: &Error) -> bool {
+    matches!(error, Error::Anyhow(inner) if inner.is::<ReportedFailure>())
+}
+
 fn render_batch_json_summary(
     result: &crate::batch::BatchResult,
     execution: &ExecutionFlags,
+    processor: &BatchProcessor,
 ) -> Result<(), Error> {
+    let operations = result
+        .results
+        .iter()
+        .enumerate()
+        .map(|(index, r)| {
+            let mut row = serde_json::json!({
+                "operation_id": r.operation.id,
+                "success": r.success,
+                "duration_seconds": r.duration.as_secs_f64(),
+                "error": r.error
+            });
+            processor.add_receipt(index, r, &mut row);
+            row
+        })
+        .collect::<Vec<_>>();
     let summary = serde_json::json!({
         "batch_execution_summary": {
             "total_operations": result.results.len(),
             "successful_operations": result.success_count,
             "failed_operations": result.failure_count,
             "total_duration_seconds": result.total_duration.as_secs_f64(),
-            "operations": result.results.iter().map(|r| serde_json::json!({
-                "operation_id": r.operation.id,
-                "success": r.success,
-                "duration_seconds": r.duration.as_secs_f64(),
-                "error": r.error
-            })).collect::<Vec<_>>()
+            "operations": operations
         }
     });
     let json_output = match &execution.jq {
@@ -725,7 +824,8 @@ fn render_batch_json_summary(
     };
     write_stdout_line(&json_output)?;
     if result.failure_count > 0 {
-        std::process::exit(1);
+        crate::cli::errors::print_json_warnings();
+        return Err(Error::Anyhow(ReportedFailure.into()));
     }
     Ok(())
 }
@@ -760,11 +860,25 @@ fn render_batch_text_summary(
         ))?;
     }
 
-    std::process::exit(1);
+    Err(Error::Anyhow(ReportedFailure.into()))
 }
 
 /// Execute a command using shortcut resolution
 pub async fn execute_shortcut_command(
+    manager: &ConfigManager<OsFileSystem>,
+    args: Vec<String>,
+    api_filter: Option<&str>,
+    cli: &Cli,
+) -> Result<(), Error> {
+    execute_shortcut_command_with_config(None, manager, args, api_filter, cli).await
+}
+
+/// Resolve a shortcut using an existing configuration snapshot.
+///
+/// # Errors
+/// Returns the same errors as [`execute_shortcut_command`].
+pub async fn execute_shortcut_command_with_config(
+    config: Option<&GlobalConfig>,
     manager: &ConfigManager<OsFileSystem>,
     args: Vec<String>,
     api_filter: Option<&str>,
@@ -792,7 +906,7 @@ pub async fn execute_shortcut_command(
 
     let mut resolver = ShortcutResolver::new();
     resolver.index_specs(&all_specs);
-    handle_shortcut_resolution(&resolver, args, cli, &output).await
+    handle_shortcut_resolution(config, &resolver, args, cli, &output).await
 }
 
 fn load_shortcut_specs(
@@ -817,13 +931,16 @@ fn load_shortcut_specs(
             Ok(spec) => {
                 all_specs.insert(spec_name.clone(), spec);
             }
-            Err(e) => tracing::warn!(spec = spec_name, error = %e, "could not load spec"),
+            Err(e) => {
+                tracing::warn!(name: "aperture.spec_load_failed", spec = spec_name, error = %e, "could not load spec");
+            }
         }
     }
     Ok(all_specs)
 }
 
 async fn handle_shortcut_resolution(
+    config: Option<&GlobalConfig>,
     resolver: &ShortcutResolver,
     args: Vec<String>,
     cli: &Cli,
@@ -843,7 +960,7 @@ async fn handle_shortcut_resolution(
                 Vec::new()
             };
             let final_args = [operation_args, user_args].concat();
-            execute_api_command(context, final_args, cli).await
+            execute_api_command_with_config(context, final_args, cli,config).await
         }
         ResolutionResult::Ambiguous(matches) => Err(Error::validation_error(
             resolver.format_ambiguous_suggestions(&matches),
