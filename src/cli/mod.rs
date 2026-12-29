@@ -228,7 +228,7 @@ pub struct ExecutionFlags {
                   aperture api myapi users get-user --id 123\n  \
                   aperture config api list\n\n\
                   Agent-friendly features:\n  \
-                  aperture api myapi --describe-json    # Get capability manifest\n  \
+                  aperture api myapi --describe-json    # Get capability manifest including .batch.quickstart\n  \
                   aperture --json-errors api myapi ...  # Structured error output\n  \
                   aperture api myapi --dry-run ...      # Show request without executing",
     after_help = "Agent handbook (bundled, no download):\n  \

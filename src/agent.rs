@@ -238,7 +238,7 @@ fn serialize_batch<S: serde::Serializer>(
         if cfg!(feature = "jq") {
             "jq (jaq)"
         } else {
-            "basic: .field, .nested.field, .items[0].id, .[], .[].field"
+            "basic: .field, .items[0].id, .[], .[].field. Array pipelines: length, map(.field), map(select(.flag)), numeric add"
         },
     )?;
     info.serialize_field("operation_schema", &batch.operation_schema)?;
@@ -1535,6 +1535,14 @@ mod tests {
         assert_eq!(aperture_secret.name, "API_TOKEN");
         assert_eq!(aperture_secret.source, constants::SOURCE_ENV);
 
+        let wire: serde_json::Value = serde_json::from_str(&manifest_json).unwrap();
+        let batch = &wire["batch"];
+        assert_eq!(batch["stdin"], "--batch-file -");
+        assert_eq!(batch["quickstart"]["example"]["outputs"][0], "first");
+        assert!(batch["filters"]
+            .as_str()
+            .unwrap()
+            .starts_with(if cfg!(feature = "jq") { "jq" } else { "basic" }));
         // Test batch capability info
         assert_eq!(manifest.batch.file_formats, vec!["json", "yaml"]);
         let field_names: Vec<&str> = manifest

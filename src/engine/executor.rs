@@ -1709,6 +1709,13 @@ fn build_dry_run_result(
     Some(ExecutionResult::DryRun { request_info })
 }
 
+// Reuse the bounded response buffer for UTF-8. Preserve replacement
+// characters for the same malformed input previously decoded lossily.
+fn response_string(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finalize_execution_result(
     status: reqwest::StatusCode,
@@ -1756,7 +1763,7 @@ async fn finalize_execution_result(
         });
     }
 
-    let response_text = String::from_utf8_lossy(&response_bytes).into_owned();
+    let response_text = response_string(response_bytes);
     store_in_cache(
         cache_context,
         &response_text,
@@ -2748,7 +2755,16 @@ fn apply_jq_filter_value(json_value: Value, filter: &str) -> Result<String, Erro
 }
 
 #[cfg(not(feature = "jq"))]
+#[path = "basic_pipeline.rs"]
+mod pipeline;
+
+#[cfg(not(feature = "jq"))]
 pub(crate) fn valid_batch_filter(filter: &str) -> bool {
+    pipeline::valid(filter)
+}
+
+#[cfg(not(feature = "jq"))]
+fn valid_path(filter: &str) -> bool {
     if matches!(filter, "." | ".[]") {
         return true;
     }
@@ -2833,7 +2849,7 @@ fn apply_basic_jq_filter(json_value: &Value, filter: &str) -> Result<String, Err
         );
     }
 
-    let result = basic_jq_filter_value(json_value, filter)?;
+    let result = pipeline::evaluate(json_value, filter)?;
 
     serde_json::to_string_pretty(&result).map_err(|e| {
         Error::serialization_error(format!("Failed to serialize filtered result: {e}"))
@@ -3501,6 +3517,17 @@ mod tests {
         .expect("url build should succeed");
 
         assert_eq!(url, "https://example.com/items?a=1&b=2");
+    }
+
+    #[test]
+    fn response_text_reuses_valid_utf8_and_preserves_lossy_fallback() {
+        let bytes = "café".as_bytes().to_vec();
+        let pointer = bytes.as_ptr();
+        let text = response_string(bytes);
+        assert_eq!(text, "café");
+        assert_eq!(text.as_ptr(), pointer);
+        assert_eq!(response_string(vec![b'a', 0xff, b'b']), "a\u{fffd}b");
+        assert!(response_string(Vec::new()).is_empty());
     }
 
     #[test]
