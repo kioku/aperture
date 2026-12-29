@@ -95,11 +95,14 @@ Parameter manifest entries optionally include `minimum`, `maximum`,
 `exclusive_minimum`, `exclusive_maximum`, `min_length`, `max_length`, and `pattern`.
 Exclusive-bound flags are omitted when false. Integer and number `format` values
 use their OpenAPI spelling (for example, `int32`, `int64`, or `double`).
-`enum_values` contains native JSON values: `["small", "large"]` or `[10, 20]`,
-not JSON-encoded strings. Consumers that previously decoded each enum string
-should use these values directly. Existing `default_value` strings are unchanged.
-These metadata fields are informational; pre-send constraint validation is not
-implemented by this change, including in `--dry-run`.
+Since 0.3.0, `enum_values` contains native JSON values such as
+`["small", "large"]` or `[10, 20]`. Use each value directly. Rust consumers
+should accept `Vec<serde_json::Value>` for this field. Existing `default_value`
+strings are unchanged.
+
+Aperture checks supported parameter constraints before sending a request,
+including during `--dry-run`. If a value fails validation, check the operation
+help for the declared constraints and correct the value before retrying.
 
 Metadata also follows single-branch `allOf` wrappers that only annotate a schema
 (for example, a description alongside a referenced schema). Compositions with

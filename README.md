@@ -229,7 +229,7 @@ cargo install aperture-cli --features "jq openapi31"
 
 ## Project Status
 
-**Experimental**: Core functionality is implemented and tested. API and features may evolve based on usage and feedback.
+Versioning follows [ZeroVer](https://0ver.org/). Minor releases may introduce breaking changes.
 
 ## License
 

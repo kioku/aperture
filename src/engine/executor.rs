@@ -791,8 +791,7 @@ async fn send_request_with_retry(
     };
 
     if !ctx.is_safe_to_retry() {
-        tracing::warn!(
-            method = %method,
+        tracing::warn!(name: "aperture.retry_disabled_non_idempotent", method = %method,
             operation_id = %operation.operation_id,
             "Retries disabled - method is not idempotent and no idempotency key provided. \
              Use --force-retry or provide --idempotency-key"
@@ -938,8 +937,7 @@ fn finish_retry_result(
     if let (Some(status), Some(headers), Some(text)) =
         (last_status, last_response_headers, last_response_text)
     {
-        tracing::warn!(
-            method = %method,
+        tracing::warn!(name: "aperture.retry_exhausted", method = %method,
             operation_id = %operation.operation_id,
             max_attempts,
             "Retry exhausted"
@@ -948,8 +946,7 @@ fn finish_retry_result(
     }
 
     if let Some(error) = last_error {
-        tracing::warn!(
-            method = %method,
+        tracing::warn!(name: "aperture.retry_exhausted", method = %method,
             operation_id = %operation.operation_id,
             max_attempts,
             "Retry exhausted"
@@ -1016,8 +1013,7 @@ async fn handle_retryable_http_response(
         calculate_retry_delay_with_header(retry_config, (attempt - 1) as usize, retry_after);
 
     if attempt < max_attempts {
-        tracing::warn!(
-            attempt,
+        tracing::warn!(name: "aperture.retry_http", attempt,
             max_attempts,
             method = %method,
             operation_id = %operation.operation_id,
@@ -1082,8 +1078,7 @@ async fn handle_retryable_network_error(
     let delay = calculate_retry_delay_with_header(retry_config, (attempt - 1) as usize, None);
 
     if attempt < max_attempts {
-        tracing::warn!(
-            attempt,
+        tracing::warn!(name: "aperture.retry_network", attempt,
             max_attempts,
             method = %method,
             operation_id = %operation.operation_id,
@@ -2774,8 +2769,7 @@ fn basic_jq_filter_value(json_value: &Value, filter: &str) -> Result<Value, Erro
 /// Basic JQ-like functionality for common cases
 fn apply_basic_jq_filter(json_value: &Value, filter: &str) -> Result<String, Error> {
     if uses_advanced_jq_features(filter) {
-        tracing::warn!(
-            "Advanced JQ features require building with --features jq. \
+        tracing::warn!(name: "aperture.advanced_jq_unavailable", "Advanced JQ features require building with --features jq. \
              Currently only basic field access is supported (e.g., '.field', '.nested.field'). \
              To enable full JQ support: cargo install aperture-cli --features jq"
         );
