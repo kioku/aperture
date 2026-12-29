@@ -7,7 +7,16 @@ use std::sync::OnceLock;
 
 pub(super) struct Receipt {
     id: String,
+    pub(super) blocked: OnceLock<()>,
     dispatch: OnceLock<(Dispatch, bool)>,
+}
+
+const fn dispatch_label(state: Dispatch) -> &'static str {
+    match (state.attempts, state.status) {
+        (0, _) => "not_sent",
+        (_, Some(_)) => "responded",
+        (_, None) => "unknown",
+    }
 }
 
 impl BatchProcessor {
@@ -27,6 +36,7 @@ impl BatchProcessor {
             }
             self.receipts.push(Receipt {
                 id: id.to_owned(),
+                blocked: OnceLock::new(),
                 dispatch: OnceLock::new(),
             });
         }
@@ -40,6 +50,7 @@ impl BatchProcessor {
     ) -> BatchOperationResult {
         let mut result = if let Some(receipt) = self.receipts.get(index) {
             let (result, state) = dispatch::observe(std::pin::pin!(operation)).await;
+            self.check_guards(&receipt.id, result.response.as_deref());
             let _ = receipt.dispatch.set((state, result.response.is_some()));
             result
         } else {
@@ -82,12 +93,9 @@ impl BatchProcessor {
         };
         let observation = receipt.dispatch.get();
         let (state, had_response) = observation.copied().unwrap_or_default();
-        let dispatch = match (state.attempts, state.status) {
-            (0, _) => "not_sent",
-            (_, Some(_)) => "responded",
-            (_, None) => "unknown",
-        };
+        let dispatch = dispatch_label(state);
         let outcome = match (observation, result.success, had_response) {
+            (None, _, _) if result.error.as_deref() == Some(super::guard::FAILED) => "guard_failed",
             (None, _, _) => "skipped",
             (_, true, _) => "success",
             (_, false, true) => "capture_failed",

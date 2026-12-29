@@ -362,9 +362,28 @@ response validation still happen at execution time. Earlier writes are never rol
 It checks result IDs against the input in order. Failed or skipped operations still
 exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
 
-- `outcome` is `success`, `failed`, `capture_failed`, `incomplete` (collection failed) or `skipped`.
+- `outcome` is `success`, `failed`, `capture_failed`, `guard_failed`, `incomplete` (collection failed) or `skipped`.
 - `dispatch` is `not_sent` (includes dry runs and cache hits), `unknown` (a send was attempted without receiving headers) or `responded`.
 - `attempts` counts transport attempts. `http_status` is the latest attempt's status or null.
+
+With `--batch-strict`, a dependency can require a response value before dispatch.
+
+```yaml
+operations:
+  - id: inspect
+    args: [items, inspect]
+  - id: apply
+    args: [items, apply]
+    depends_on:
+      - {id: inspect, path: /ready, equals: true}
+```
+
+All conditions must match. Use a JSON Pointer and a literal JSON scalar. Boolean
+`true` differs from the string `"true"`, and a missing path differs from null.
+Guard sources bypass the response cache. A mismatch preserves the source receipt,
+marks the dependent operation `guard_failed` and `not_sent`, then stops the batch.
+Dry runs check the file but cannot verify response values. Older parsers reject
+the object form. A readiness check cannot prevent changes between requests.
 
 A POST can return 201 and then fail capture. A missing response also leaves the
 write uncertain. Reconcile by reading state before retrying. Strict mode does
