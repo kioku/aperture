@@ -113,6 +113,10 @@ pub struct ExecutionFlags {
     #[arg(long, requires = "batch_file")]
     pub batch_strict: bool,
 
+    /// Collect all cursor GET pages into items and count. Implies strict batch IDs.
+    #[arg(long, requires = "batch_file", value_name = "ID=FIELD")]
+    pub batch_collect: Vec<String>,
+
     /// Maximum concurrent requests for batch operations
     #[arg(
         long,

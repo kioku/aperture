@@ -204,6 +204,8 @@ const LANDING_INCOMPATIBLE_GLOBAL_FLAGS: &[&str] = &[
     "--output-file",
     "--jq",
     "--batch-file",
+    "--batch-strict",
+    "--batch-collect",
     "--batch-concurrency",
     "--batch-rate-limit",
     "--cache",
@@ -427,6 +429,8 @@ const RESERVED_EXECUTION_FLAGS: &[(&str, bool)] = &[
     ("--output-file", true),
     ("--jq", true),
     ("--batch-file", true),
+    ("--batch-strict", false),
+    ("--batch-collect", true),
     ("--batch-concurrency", true),
     ("--timeout-secs", true),
     ("--max-response-bytes", true),
@@ -697,9 +701,7 @@ pub async fn execute_batch_operations(
     let proxy_override = crate::cli::translate::proxy_override_from_execution_flags(execution);
     let mut processor = BatchProcessor::new_with_proxy_override(batch_config, proxy_override)
         .with_no_validate_parameters(execution.no_validate_parameters);
-    if execution.batch_strict {
-        processor.require_ids(&batch_file)?;
-    }
+    configure_batch(&mut processor, &batch_file, execution)?;
     let result = processor
         .execute_batch(
             spec,
@@ -720,6 +722,21 @@ pub async fn execute_batch_operations(
     }
 
     render_batch_text_summary(&result, &output)
+}
+
+fn configure_batch(
+    processor: &mut BatchProcessor,
+    batch: &crate::batch::BatchFile,
+    execution: &ExecutionFlags,
+) -> Result<(), Error> {
+    if execution.auto_paginate {
+        return Err(Error::validation_error("--auto-paginate does not apply to batch operations. Use --batch-collect ID=FIELD for cursor GETs"));
+    }
+    if execution.batch_strict || !execution.batch_collect.is_empty() {
+        processor.require_ids(batch)?;
+        processor.configure_collection(batch, &execution.batch_collect)?;
+    }
+    Ok(())
 }
 
 fn render_batch_json_summary(

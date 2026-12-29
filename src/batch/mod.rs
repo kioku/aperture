@@ -1,4 +1,5 @@
 pub mod capture;
+mod collect;
 pub mod graph;
 mod header_provenance;
 pub mod interpolation;
@@ -203,12 +204,15 @@ pub struct BatchResult {
 /// Request policy shared by dependent and concurrent batch execution.
 #[derive(Clone)]
 struct BatchRequestPolicy {
+    collections: Arc<std::collections::HashMap<String, String>>,
+    limiter: Option<Arc<DefaultDirectRateLimiter>>,
     proxy_override: ProxyOverride,
     no_validate_parameters: bool,
 }
 
 /// Batch processor for executing multiple API operations
 pub struct BatchProcessor {
+    collections: Arc<std::collections::HashMap<String, String>>,
     receipts: Vec<strict::Receipt>,
     config: BatchConfig,
     proxy_override: ProxyOverride,
@@ -251,6 +255,7 @@ impl BatchProcessor {
         Self {
             config,
             receipts: Vec::new(),
+            collections: Arc::default(),
             http_clients: crate::engine::executor::HttpClientPool::default(),
             proxy_override,
             no_validate_parameters: false,
@@ -334,6 +339,12 @@ impl BatchProcessor {
                 "Batch concurrency exceeds the supported maximum",
             ));
         }
+        let policy = BatchRequestPolicy {
+            collections: self.collections.clone(),
+            limiter: self.rate_limiter.clone(),
+            proxy_override: self.proxy_override.clone(),
+            no_validate_parameters: self.no_validate_parameters,
+        };
         apply_batch_header_defaults(&mut batch_file);
         if graph::has_dependencies(&batch_file.operations) {
             self.execute_dependent_batch(
@@ -344,10 +355,7 @@ impl BatchProcessor {
                 dry_run,
                 output_format,
                 jq_filter,
-                BatchRequestPolicy {
-                    proxy_override: self.proxy_override.clone(),
-                    no_validate_parameters: self.no_validate_parameters,
-                },
+                policy,
                 self.http_clients.clone(),
             )
             .await
@@ -360,10 +368,7 @@ impl BatchProcessor {
                 dry_run,
                 output_format,
                 jq_filter,
-                BatchRequestPolicy {
-                    proxy_override: self.proxy_override.clone(),
-                    no_validate_parameters: self.no_validate_parameters,
-                },
+                policy,
                 self.http_clients.clone(),
             )
             .await
@@ -979,13 +984,29 @@ impl BatchProcessor {
             auto_paginate: false,
         };
 
-        let result = crate::engine::executor::execute_with_resolved_headers(
-            spec,
-            call,
-            ctx,
-            resolved_headers,
-        )
-        .await?;
+        let collect = operation
+            .id
+            .as_ref()
+            .and_then(|id| request_policy.collections.get(id));
+        let result = if let Some(field) = collect {
+            Box::pin(collect::execute(
+                spec,
+                call,
+                ctx,
+                resolved_headers,
+                field,
+                request_policy.limiter.as_deref(),
+            ))
+            .await?
+        } else {
+            crate::engine::executor::execute_with_resolved_headers(
+                spec,
+                call,
+                ctx,
+                resolved_headers,
+            )
+            .await?
+        };
 
         Self::render_batch_execution_result(
             &result,

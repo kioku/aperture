@@ -80,6 +80,7 @@ impl BatchProcessor {
             (None, _, _) => "skipped",
             (_, true, _) => "success",
             (_, false, true) => "capture_failed",
+            _ if self.collections.contains_key(&receipt.id) => "incomplete",
             _ => "failed",
         };
         row["dispatch"] = dispatch.into();

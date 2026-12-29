@@ -286,7 +286,25 @@ aperture api myapi --describe-json | jq '.commands[][] | select(.pagination.supp
 
 **Flag interactions:** `--jq` and `--format` are ignored when `--auto-paginate` is active (a warning is emitted for `--jq`). Output is always NDJSON — apply jq externally via pipe: `aperture api myapi --auto-paginate users list | jq '.name'`.
 
-**Batch interaction:** `--auto-paginate` is not applied inside batch operations. Each batch operation executes as a single request. To paginate within a batch workflow, use `capture` / `capture_append` with explicit cursor forwarding across dependent operations.
+**Batch interaction.** Ordinary batch reads fetch a single page. Combining
+`--auto-paginate` with `--batch-file` fails before dispatch. For a cursor GET,
+select the batch ID and top-level array field explicitly, for example
+`aperture api --batch-file reads.json --batch-collect scan=entries demo`.
+Repeat the flag for other IDs. This implies strict batch IDs.
+
+The operation needs cursor metadata and a declared query parameter. Start
+without a cursor. Each HTTP 200 page must have the selected array and a cursor
+field containing a nonblank string, unsigned integer or explicit terminal null.
+Collection rejects missing fields, repeated pages, partial responses, redirects,
+and Link headers. It disables cache and retries and honors the batch rate limit.
+Each collection allows 100 pages, 10,000 items, 30 seconds and 8 MiB of response
+bodies in total. A lower response byte limit also bounds the total.
+
+Only a complete traversal provides a result such as `{"items":[1,2],"count":2}` to captures.
+Use `depends_on` for operations that require the complete result. Independent
+operations can still run. A dry run constructs the initial request only.
+A completed traversal cannot guarantee a stable snapshot of a changing service.
+
 
 ## Batch Operations
 
@@ -341,7 +359,7 @@ Strict mode requires a nonempty batch with unique, nonblank IDs before any reque
 It checks result IDs against the input in order. Failed or skipped operations still
 exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
 
-- `outcome` is `success`, `failed`, `capture_failed` or `skipped`.
+- `outcome` is `success`, `failed`, `capture_failed`, `incomplete` (collection failed) or `skipped`.
 - `dispatch` is `not_sent` (includes dry runs and cache hits), `unknown` (a send was attempted without receiving headers) or `responded`.
 - `attempts` counts transport attempts. `http_status` is the latest attempt's status or null.
 
