@@ -158,10 +158,18 @@ fn run_search_command(
     query: &str,
     api: Option<&str>,
     verbose: bool,
+    schema: bool,
     format: &aperture_cli::cli::DiscoveryFormat,
     output: &Output,
 ) -> Result<(), Error> {
     let validated_api = api.map(validate_api_name).transpose()?;
+    if schema {
+        return aperture_cli::cli::commands::search::execute_schema_search(
+            manager,
+            query,
+            validated_api.as_deref(),
+        );
+    }
     aperture_cli::cli::commands::search::execute_search_command_with_format(
         manager,
         query,
@@ -259,8 +267,17 @@ async fn run_user_command(
             query,
             api,
             verbose,
+            schema,
             format,
-        } => run_search_command(manager, query, api.as_deref(), *verbose, format, output),
+        } => run_search_command(
+            manager,
+            query,
+            api.as_deref(),
+            *verbose,
+            *schema,
+            format,
+            output,
+        ),
         Commands::Exec { api, args, .. } => {
             run_shortcut_command(config, manager, args, api.as_deref(), cli).await
         }

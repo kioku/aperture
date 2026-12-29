@@ -131,3 +131,73 @@ fn load_search_specs(
 
     all_specs
 }
+
+/// Resolve a query locally and include schemas only for a unique match.
+///
+/// # Errors
+/// Returns configuration, query validation, serialization or output errors.
+pub fn execute_schema_search(
+    manager: &ConfigManager<OsFileSystem>,
+    query: &str,
+    api_filter: Option<&str>,
+) -> Result<(), Error> {
+    let specs = load_search_specs(manager, api_filter, &manager.list_specs()?);
+    let matches = CommandSearcher::new().search(&specs, query, api_filter)?;
+    let results = matches
+        .iter()
+        .take(5)
+        .map(|result| {
+            let mut row = serde_json::json!({
+                "api": result.api_context,
+                "args": result.command_path.split_whitespace().collect::<Vec<_>>(),
+                "method":result.command.method,
+                "path":result.command.path,
+            });
+            if matches.len() == 1 {
+                add_shapes(&mut row, &result.command);
+            }
+            row
+        })
+        .collect::<Vec<_>>();
+    let data = serde_json::json!({"matches":matches.len(),"results":results});
+    write_stdout_line(&serde_json::to_string(&data)?)
+}
+
+fn shape(raw: Option<&str>) -> Option<serde_json::Value> {
+    serde_json::from_str(raw?).ok()
+}
+
+fn add_shapes(row: &mut serde_json::Value, command: &crate::cache::models::CachedCommand) {
+    use serde_json::json;
+    row["parameters"] = command
+        .parameters
+        .iter()
+        .map(|p| {
+            json!({
+                "flag":format!("--{}",crate::utils::to_kebab_case(&p.name)),
+                "in":p.location,
+                "required":p.required,
+                "schema":shape(p.schema.as_deref())
+            })
+        })
+        .collect();
+    if let Some(body) = &command.request_body {
+        row["body"] = json!({
+            "required": body.required,
+            "content_type": body.content_type,
+            "schema": shape(Some(&body.schema))
+        });
+    }
+    row["responses"] = command
+        .responses
+        .iter()
+        .filter(|r| crate::spec::response_status_may_be_successful(&r.status_code))
+        .map(|r| {
+            json!({
+                "status": r.status_code,
+                "content_type": r.content_type,
+                "schema": shape(r.schema.as_deref())
+            })
+        })
+        .collect();
+}

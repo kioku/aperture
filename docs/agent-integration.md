@@ -6,7 +6,7 @@ Aperture is designed as an API execution runtime for autonomous AI agents. This 
 
 Run `aperture skills get core --full` for the self-contained operating handbook matched to the running CLI. It introduces Aperture, maps its commands, and teaches discovery, configuration/authentication, request construction, output, pagination, batches, retry safety, caches, and verification. It is compiled into Cargo, Nix, and standalone binaries; agents need no registry, companion files, or network to read it.
 
-Use [skills/aperture/SKILL.md](../skills/aperture/SKILL.md) as the agent-discovery entry point. It directs agents to fetch the current binary's handbook before constructing requests and to read relevant local workflow skills. Skills never grant execution permissions. See [Workflow skills](skills.md) for installation and storage details; consult generated help and manifests for actual API operation names and supported flags.
+Use [skills/aperture/SKILL.md](../skills/aperture/SKILL.md) as the agent-discovery entry point. It starts with scoped discovery. Read relevant local workflows before acting and consult the full handbook as needed. Skills never grant execution permissions. See [Workflow skills](skills.md) for installation and storage details; consult generated help and manifests for actual API operation names and supported flags.
 
 ## Design Philosophy
 
@@ -109,6 +109,14 @@ Metadata also follows single-branch `allOf` wrappers that only annotate a schema
 multiple branches or sibling constraints are not flattened into scalar metadata.
 Exclusive-bound flags describe OpenAPI 3.0 boolean exclusivity; numeric exclusive
 bounds in OpenAPI 3.1 remain subject to the existing parser compatibility limits.
+
+For a named context, find a command and its request and response shapes in one local call.
+
+```sh
+aperture search orders --api my-api --schema
+```
+
+This returns compact JSON with the total `matches` and up to five ranked `results`. Only a unique match includes parameter flags, a declared body if present and potential success responses. A null schema means the shape is unknown. Check the method, path and required inputs. Narrow ambiguous searches or inspect `aperture docs` before using the returned `args` in a batch. Search reads registered specifications and never verifies remote permissions.
 
 The `batch` section describes the batch file schema and dependent workflow capabilities. Agents can query it directly:
 

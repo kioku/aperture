@@ -151,6 +151,8 @@ fn format_parser_and_requested_data_flags() {
         vec!["search", "catalog", "--format", " "],
         vec!["search", "catalog", "--format", "json", "--format", "text"],
         vec!["search", "catalog", "--unknown"],
+        vec!["search", "catalog", "--schema", "--verbose"],
+        vec!["search", "catalog", "--schema", "--format", "text"],
     ] {
         assert!(Cli::try_parse_from(std::iter::once("aperture").chain(args)).is_err());
     }
@@ -213,4 +215,76 @@ fn json_search_closed_stdout_is_successful() {
         .unwrap();
     assert!(output.status.success());
     assert!(output.stderr.is_empty());
+}
+
+#[test]
+fn schema_search_requires_a_single_match_and_keeps_unknown_schemas_explicit() {
+    let dir = setup();
+    let inspect = |query, flags: &[&str]| {
+        let reply = search(dir.path(), query, flags);
+        assert!(reply.status.success(), "{reply:?}");
+        serde_json::from_slice::<Value>(&reply.stdout).unwrap()
+    };
+    let many = inspect("catalog", &["--schema"]);
+    assert_eq!(many["matches"], 3);
+    assert!(many["results"][0].get("responses").is_none());
+    assert_eq!(
+        inspect("missing98765", &["--schema"]),
+        json!({"matches":0,"results":[]})
+    );
+    let one = inspect("catalog", &["--schema", "--api", "alpha"]);
+    assert_eq!(one["matches"], 1);
+    let entry = &one["results"][0];
+    assert_eq!(
+        entry["args"],
+        json!(["discovery", "get-public-model-catalog"])
+    );
+    assert_eq!(entry["method"], "GET");
+    assert_eq!(entry["responses"][0]["status"], "200");
+    assert_eq!(entry["responses"][0].get("schema"), Some(&Value::Null));
+    assert!(entry.get("score").is_none());
+    assert!(!search(dir.path(), "regex:[", &["--schema"])
+        .status
+        .success());
+}
+
+#[test]
+fn schema_search_returns_structured_input_and_successful_response_shapes() {
+    let temp = TempDir::new().unwrap();
+    let spec = temp.path().join("orders.json");
+    std::fs::write(&spec,serde_json::to_vec(&json!({
+        "openapi":"3.0.3","info":{"title":"Orders","version":"1"},
+        "paths":{"/orders/{orderId}":{"post":{
+          "tags":["sales"],"operationId":"saveOrder",
+          "parameters":[{"in":"path","name":"orderId","required":true,"schema":{"type":"integer"}}],
+          "requestBody":{"required":true,"content":{"application/json":{"schema":{"type":"object","properties":{"label":{"type":"string"}}}}}},
+          "responses":{
+             "201":{"description":"ok","content":{"application/json":{"schema":{"type":"object","properties":{"id":{"type":"integer"}}}}}},
+             "400":{"description":"bad input","content":{"application/json":{"schema":{"type":"string"}}}}
+          }
+        }}}
+    })).unwrap()).unwrap();
+    aperture_cmd()
+        .env("APERTURE_CONFIG_DIR", temp.path())
+        .args(["config", "api", "add", "shop", spec.to_str().unwrap()])
+        .assert()
+        .success();
+    let result = search(temp.path(), "orders", &["--api", "shop", "--schema"]);
+    assert!(result.status.success(), "{result:?}");
+    let out: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let order = &out["results"][0];
+    assert_eq!(order["args"], json!(["sales", "save-order"]));
+    assert_eq!(order["parameters"][0]["flag"], "--order-id");
+    assert_eq!(order["parameters"][0]["required"], true);
+    assert_eq!(order["parameters"][0]["schema"]["type"], "integer");
+    assert_eq!(order["body"]["required"], true);
+    assert_eq!(
+        order["body"]["schema"]["properties"]["label"]["type"],
+        "string"
+    );
+    assert_eq!(order["responses"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        order["responses"][0]["schema"]["properties"]["id"]["type"],
+        "integer"
+    );
 }
