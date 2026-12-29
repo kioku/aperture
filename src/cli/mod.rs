@@ -109,6 +109,10 @@ pub struct ExecutionFlags {
     )]
     pub batch_file: Option<String>,
 
+    /// Require unique operation IDs and include dispatch status in JSON summaries.
+    #[arg(long, requires = "batch_file")]
+    pub batch_strict: bool,
+
     /// Maximum concurrent requests for batch operations
     #[arg(
         long,

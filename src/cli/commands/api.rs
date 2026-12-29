@@ -695,8 +695,11 @@ pub async fn execute_batch_operations(
         suppress_output: cli.json_errors,
     };
     let proxy_override = crate::cli::translate::proxy_override_from_execution_flags(execution);
-    let processor = BatchProcessor::new_with_proxy_override(batch_config, proxy_override)
+    let mut processor = BatchProcessor::new_with_proxy_override(batch_config, proxy_override)
         .with_no_validate_parameters(execution.no_validate_parameters);
+    if execution.batch_strict {
+        processor.require_ids(&batch_file)?;
+    }
     let result = processor
         .execute_batch(
             spec,
@@ -709,9 +712,10 @@ pub async fn execute_batch_operations(
         )
         .await?;
 
+    processor.check_coverage(&result)?;
     let output = Output::new(cli.quiet, cli.json_errors);
     if cli.json_errors {
-        render_batch_json_summary(&result, execution)?;
+        render_batch_json_summary(&result, execution, &processor)?;
         return Ok(());
     }
 
@@ -721,19 +725,30 @@ pub async fn execute_batch_operations(
 fn render_batch_json_summary(
     result: &crate::batch::BatchResult,
     execution: &ExecutionFlags,
+    processor: &BatchProcessor,
 ) -> Result<(), Error> {
+    let operations = result
+        .results
+        .iter()
+        .enumerate()
+        .map(|(index, r)| {
+            let mut row = serde_json::json!({
+                "operation_id": r.operation.id,
+                "success": r.success,
+                "duration_seconds": r.duration.as_secs_f64(),
+                "error": r.error
+            });
+            processor.add_receipt(index, r, &mut row);
+            row
+        })
+        .collect::<Vec<_>>();
     let summary = serde_json::json!({
         "batch_execution_summary": {
             "total_operations": result.results.len(),
             "successful_operations": result.success_count,
             "failed_operations": result.failure_count,
             "total_duration_seconds": result.total_duration.as_secs_f64(),
-            "operations": result.results.iter().map(|r| serde_json::json!({
-                "operation_id": r.operation.id,
-                "success": r.success,
-                "duration_seconds": r.duration.as_secs_f64(),
-                "error": r.error
-            })).collect::<Vec<_>>()
+            "operations": operations
         }
     });
     let json_output = match &execution.jq {

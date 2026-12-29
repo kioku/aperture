@@ -336,6 +336,19 @@ aperture api my-api --batch-file operations.json --batch-rate-limit 10
 aperture api my-api --batch-file operations.json --json-errors
 ```
 
+Use `--batch-strict --json-errors` with `--batch-file` for machine-checked completion.
+Strict mode requires a nonempty batch with unique, nonblank IDs before any request.
+It checks result IDs against the input in order. Failed or skipped operations still
+exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
+
+- `outcome` is `success`, `failed`, `capture_failed` or `skipped`.
+- `dispatch` is `not_sent` (includes dry runs and cache hits), `unknown` (a send was attempted without receiving headers) or `responded`.
+- `attempts` counts transport attempts. `http_status` is the latest attempt's status or null.
+
+A POST can return 201 and then fail capture. A missing response also leaves the
+write uncertain. Reconcile by reading state before retrying. Strict mode does
+not add retries, persist receipts or guarantee that a write committed.
+
 Batch summaries omit operation `args` in JSON and text: literal, environment-expanded,
 body and captured arguments may contain secrets. Failures report a safe category and
 numeric HTTP status when available, rather than parser/server/capture error text.
