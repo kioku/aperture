@@ -700,7 +700,8 @@ pub async fn execute_batch_operations(
     };
     let proxy_override = crate::cli::translate::proxy_override_from_execution_flags(execution);
     let mut processor = BatchProcessor::new_with_proxy_override(batch_config, proxy_override)
-        .with_no_validate_parameters(execution.no_validate_parameters);
+        .with_no_validate_parameters(execution.no_validate_parameters)
+        .summary_only(cli.json_errors);
     configure_batch(&mut processor, &batch_file, execution)?;
     let result = processor
         .execute_batch(
