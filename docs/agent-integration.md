@@ -113,6 +113,10 @@ bounds in OpenAPI 3.1 remain subject to the existing parser compatibility limits
 The `batch` section describes the batch file schema and dependent workflow capabilities. Agents can query it directly:
 
 ```bash
+# Get a small inline example and the filters supported by this binary
+aperture api my-api --describe-json --jq '.batch.quickstart'
+aperture api my-api --describe-json --jq '.batch.filters'
+
 # Discover batch operation fields
 aperture api my-api --describe-json --jq '.batch.operation_schema'
 
@@ -308,7 +312,24 @@ A completed traversal cannot guarantee a stable snapshot of a changing service.
 
 ## Batch Operations
 
-For high-volume automation, batch processing executes multiple operations with concurrency control and rate limiting.
+Use compact JSON on stdin for one-off work. Use the same JSON or YAML in a file for reuse.
+Check the command names and response schema for the target API first.
+
+```bash
+printf '%s' '{"operations":[{"id":"read","args":["items","list-items"],"capture":{"count":".items | length"}}],"outputs":["count"]}' |
+  aperture --json-errors api --batch-strict --retry 0 --batch-file - --jq .outputs my-api
+```
+
+This example counts items in the returned page. For supported cursor APIs, add
+`--batch-collect read=items` to count the complete collection. Pipe one document.
+When the plan consumes stdin, request bodies must use inline values or fixed paths.
+
+**Strict batch data**
+
+- Give every operation a unique ID. Strict mode checks capture and summary filter syntax before dispatch. Missing fields or invalid data types can still fail after a write. Reconcile the unfiltered receipt before retrying.
+- Use `outputs` with `--json-errors` to return selected capture names on success. Omit it to keep values out of the summary. Only select data safe to print. Use `--jq .outputs` for reads when the exit status is sufficient to detect failure.
+- Use `"body":{"ids":"{{ids}}"}` to insert a typed capture or appended list into a later request. Use whole values, with literal keys. The legacy `args` form still interpolates text. The structured body conflicts with body flags and `body_file`.
+- Portable array filters include `.items | length`, `.items | map(.id)` and `.items | map(select(.active)) | map(.price) | add`. Use boolean flags and numeric inputs. An empty sum returns null, which fails a capture. More advanced filters require the optional jq build.
 
 **Batch file format (JSON):**
 
@@ -339,7 +360,7 @@ For high-volume automation, batch processing executes multiple operations with c
 - `operations` is the only required field
 - `metadata` is optional, used for documentation
 - `id` within each operation is optional but recommended for tracking results
-- `body_file` on an operation reads the request body from a file path instead of embedding JSON in `args`. Equivalent to passing `--body-file <path>` in `args`, but avoids quoting issues with large or dynamically-generated payloads. Pass `"-"` to read from stdin. Mutually exclusive with `--body` or `--body-file` entries in `args`.
+- `body_file` on an operation reads the request body from a file path instead of embedding JSON in `args`. Equivalent to passing `--body-file <path>` in `args`, but avoids quoting issues with large or dynamically-generated payloads. Pass `"-"` to read from stdin when the plan comes from a file. Mutually exclusive with `--body` or `--body-file` entries in `args`.
 
 **Execution:**
 

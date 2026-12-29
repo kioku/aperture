@@ -505,3 +505,49 @@ async fn invalid_projections_and_bodies_cannot_start_a_plan() {
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn compact_inline_plan_projects_a_filtered_sum() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "items":[{"n":2,"active":true},{"n":4,"active":false},{"n":3,"active":true}]
+        })))
+        .mount(&server)
+        .await;
+    let plan = json!({"operations":[{"id":"read","args":["items","inspect"],"capture":{
+        "total":".items | map(select(.active)) | map(.n) | add",
+        "count":".items | length",
+        "first":".items[0].n"
+    }}],"outputs":["total","count","first"]});
+    let out = run_plan(
+        &server.uri(),
+        &plan.to_string(),
+        &["--batch-strict", "--jq", ".outputs"],
+        true,
+    );
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&out.stdout).unwrap(),
+        json!({"total":5,"count":3,"first":2})
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[cfg(not(feature = "jq"))]
+#[tokio::test]
+async fn unsupported_transforms_never_dispatch_in_strict_mode() {
+    let server = MockServer::start().await;
+    for expr in [
+        ".items | map(.n + 1)",
+        ".items | map(select(.active == true))",
+        ".items | sort",
+        ".items[bad]",
+    ] {
+        let operations = json!([{"id":"create","args":["items","create"],"capture":{"x":expr}}]);
+        assert!(!run(&server.uri(), &operations, &["--batch-strict"])
+            .status
+            .success());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

@@ -146,7 +146,7 @@ aperture --quiet --json-errors api --no-cache myapi items get-item --id 123
 aperture api --jq '.id' myapi items get-item --id 123
 ```
 
-`--jq` filters response JSON and capability manifests. Basic field/index access is always available; advanced queries depend on the binary's optional JQ support. Discover/validate a query against the running build rather than assuming optional features are present. Filter only after checking error status; a filtered empty result is not proof that nothing exists. Output schemas can be absent or incomplete; do not fabricate missing fields.
+`--jq` filters response JSON and capability manifests. All builds support field and index access and simple array pipelines such as `.items | map(select(.active)) | map(.price) | add` and `.items | length`. Use numeric values for sums. Empty sums return null, which fails a capture. More complex expressions require optional JQ support. Discover/validate a query against the running build rather than assuming optional features are present. Filter only after checking error status; a filtered empty result is not proof that nothing exists. Output schemas can be absent or incomplete; do not fabricate missing fields.
 
 ## Paginate complete collections
 
