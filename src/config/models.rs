@@ -108,9 +108,23 @@ impl Default for GlobalConfig {
     }
 }
 
-/// Per-API configuration for base URLs and environment-specific settings
+/// A local allowlist for one authenticated JSON error contract.
 #[derive(Debug, Deserialize, Serialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub struct ErrorReasonContract {
+    pub origin: String,
+    pub operation_id: String,
+    pub status: u16,
+    pub pointer: String,
+    pub codes: HashMap<String, String>,
+}
+
+/// Per-API configuration for base URLs and environment-specific settings
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct ApiConfig {
+    /// Local configuration only. API descriptions cannot authorize diagnostics.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub error_reasons: Vec<ErrorReasonContract>,
     /// Origin-bound environment reference used only for specification downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetch_auth: Option<super::fetch_auth::FetchAuth>,
@@ -138,7 +152,8 @@ impl ApiConfig {
     /// config (like the spec itself) exists.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.base_url_override.is_none()
+        self.error_reasons.is_empty()
+            && self.base_url_override.is_none()
             && self.environment_urls.is_empty()
             && self.secrets.is_empty()
             && self.command_mapping.is_none()
