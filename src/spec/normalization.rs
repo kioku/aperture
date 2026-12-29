@@ -50,11 +50,25 @@ const fn schema_boolean_fields(openapi31: bool) -> &'static [&'static str] {
     }
 }
 
-fn normalize(value: &mut Value, context: Context, openapi31: bool) {
+#[derive(Clone, Copy)]
+enum Pass {
+    V30,
+    V31,
+    #[cfg(feature = "openapi31")]
+    Compatibility,
+}
+
+impl Pass {
+    const fn is_31(self) -> bool {
+        !matches!(self, Self::V30)
+    }
+}
+
+fn normalize(value: &mut Value, context: Context, version: Pass) {
     let Some(object) = value.as_object_mut() else {
         return;
     };
-    for field in boolean_fields(context, openapi31) {
+    for field in boolean_fields(context, version.is_31()) {
         if let Some(value) = object.get_mut(*field) {
             match value.as_u64() {
                 Some(0) => *value = Value::Bool(false),
@@ -63,16 +77,16 @@ fn normalize(value: &mut Value, context: Context, openapi31: bool) {
             }
         }
     }
-    descend(value, context, openapi31);
+    descend(value, context, version);
 }
 
-fn child(value: &mut Value, key: &str, context: Context, openapi31: bool) {
+fn child(value: &mut Value, key: &str, context: Context, version: Pass) {
     if let Some(value) = value.get_mut(key) {
-        normalize(value, context, openapi31);
+        normalize(value, context, version);
     }
 }
 
-fn map(value: &mut Value, key: &str, context: Context, openapi31: bool) {
+fn map(value: &mut Value, key: &str, context: Context, version: Pass) {
     let Some(object) = value.get_mut(key).and_then(Value::as_object_mut) else {
         return;
     };
@@ -82,19 +96,19 @@ fn map(value: &mut Value, key: &str, context: Context, openapi31: bool) {
         if matches!(key, "paths" | "responses") && name.starts_with("x-") {
             continue;
         }
-        normalize(value, context, openapi31);
+        normalize(value, context, version);
     }
 }
 
-fn array(value: &mut Value, key: &str, context: Context, openapi31: bool) {
+fn array(value: &mut Value, key: &str, context: Context, version: Pass) {
     if let Some(array) = value.get_mut(key).and_then(Value::as_array_mut) {
         for value in array {
-            normalize(value, context, openapi31);
+            normalize(value, context, version);
         }
     }
 }
 
-fn descend(value: &mut Value, context: Context, version: bool) {
+fn descend(value: &mut Value, context: Context, version: Pass) {
     match context {
         Context::Root => root(value, version),
         Context::Components | Context::Schema => descend_definition(value, context, version),
@@ -113,22 +127,22 @@ fn descend(value: &mut Value, context: Context, version: bool) {
     }
 }
 
-fn root(value: &mut Value, version: bool) {
+fn root(value: &mut Value, version: Pass) {
     child(value, "components", Context::Components, version);
     map(value, "paths", Context::Path, version);
-    if version {
+    if version.is_31() {
         map(value, "webhooks", Context::Path, version);
     }
 }
 
-fn response_or_body(value: &mut Value, context: Context, version: bool) {
+fn response_or_body(value: &mut Value, context: Context, version: Pass) {
     map(value, "content", Context::Media, version);
     if matches!(context, Context::Response) {
         map(value, "headers", Context::Header, version);
     }
 }
 
-fn descend_definition(value: &mut Value, context: Context, version: bool) {
+fn descend_definition(value: &mut Value, context: Context, version: Pass) {
     match context {
         Context::Components => components(value, version),
         Context::Schema => schema(value, version),
@@ -136,7 +150,7 @@ fn descend_definition(value: &mut Value, context: Context, version: bool) {
     }
 }
 
-fn path(value: &mut Value, version: bool) {
+fn path(value: &mut Value, version: Pass) {
     for method in [
         "get", "put", "post", "delete", "options", "head", "patch", "trace",
     ] {
@@ -145,14 +159,14 @@ fn path(value: &mut Value, version: bool) {
     array(value, "parameters", Context::Parameter, version);
 }
 
-fn operation(value: &mut Value, version: bool) {
+fn operation(value: &mut Value, version: Pass) {
     array(value, "parameters", Context::Parameter, version);
     child(value, "requestBody", Context::Body, version);
     map(value, "responses", Context::Response, version);
     callbacks(value, version);
 }
 
-fn components(value: &mut Value, version: bool) {
+fn components(value: &mut Value, version: Pass) {
     for (key, context) in [
         ("schemas", Context::Schema),
         ("parameters", Context::Parameter),
@@ -162,13 +176,13 @@ fn components(value: &mut Value, version: bool) {
     ] {
         map(value, key, context, version);
     }
-    if version {
+    if version.is_31() {
         map(value, "pathItems", Context::Path, version);
     }
     callbacks(value, version);
 }
 
-fn callbacks(value: &mut Value, version: bool) {
+fn callbacks(value: &mut Value, version: Pass) {
     let Some(callbacks) = value.get_mut("callbacks").and_then(Value::as_object_mut) else {
         return;
     };
@@ -179,7 +193,7 @@ fn callbacks(value: &mut Value, version: bool) {
     }
 }
 
-fn callback_paths(value: &mut Value, version: bool) {
+fn callback_paths(value: &mut Value, version: Pass) {
     let Some(expressions) = value.as_object_mut() else {
         return;
     };
@@ -190,7 +204,7 @@ fn callback_paths(value: &mut Value, version: bool) {
     }
 }
 
-fn schema(value: &mut Value, version: bool) {
+fn schema(value: &mut Value, version: Pass) {
     map(value, "properties", Context::Schema, version);
     for key in ["items", "additionalProperties", "not"] {
         child(value, key, Context::Schema, version);
@@ -198,12 +212,16 @@ fn schema(value: &mut Value, version: bool) {
     for key in ["allOf", "anyOf", "oneOf"] {
         array(value, key, Context::Schema, version);
     }
-    if version {
+    if version.is_31() {
         schema31(value, version);
     }
 }
 
-fn schema31(value: &mut Value, version: bool) {
+fn schema31(value: &mut Value, version: Pass) {
+    #[cfg(feature = "openapi31")]
+    if matches!(version, Pass::Compatibility) {
+        nullable_pair(value);
+    }
     for key in ["patternProperties", "$defs", "dependentSchemas"] {
         map(value, key, Context::Schema, version);
     }
@@ -227,5 +245,57 @@ pub(super) fn normalize_document(value: &mut Value) {
         .get("openapi")
         .and_then(Value::as_str)
         .is_some_and(|v| v.starts_with("3.1"));
-    normalize(value, Context::Root, version);
+    normalize(
+        value,
+        Context::Root,
+        if version { Pass::V31 } else { Pass::V30 },
+    );
+}
+
+/// Apply the 3.0 representation only after the 3.1 parser has read the type set.
+#[cfg(feature = "openapi31")]
+pub(super) fn convert_nullable_pairs(value: &mut Value) {
+    normalize(value, Context::Root, Pass::Compatibility);
+}
+
+#[cfg(feature = "openapi31")]
+fn nullable_pair(schema: &mut Value) {
+    let Some(types) = schema.get("type").and_then(Value::as_array) else {
+        return;
+    };
+    let [a, b] = types.as_slice() else { return };
+    let ((Some("null"), Some(kind)) | (Some(kind), Some("null"))) = (a.as_str(), b.as_str()) else {
+        return;
+    };
+    // Leave incompatible constraints for the decoder to reject.
+    if [
+        "const",
+        "prefixItems",
+        "contains",
+        "if",
+        "then",
+        "else",
+        "patternProperties",
+        "unevaluatedItems",
+        "unevaluatedProperties",
+        "dependentSchemas",
+        "dependentRequired",
+        "propertyNames",
+        "minContains",
+        "maxContains",
+        "$ref",
+    ]
+    .iter()
+    .any(|key| schema.get(*key).is_some())
+    {
+        return;
+    }
+    if !matches!(
+        kind,
+        "string" | "number" | "integer" | "boolean" | "object" | "array"
+    ) {
+        return;
+    }
+    schema["type"] = Value::String(kind.to_owned());
+    schema["nullable"] = Value::Bool(true);
 }
