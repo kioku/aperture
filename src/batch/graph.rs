@@ -24,13 +24,27 @@ pub type ExecutionOrder = Vec<usize>;
 ///
 /// Returns an error if any validation rule is violated or a cycle is detected.
 pub fn resolve_execution_order(operations: &[BatchOperation]) -> Result<ExecutionOrder, Error> {
+    execution_plan(operations).map(|(order, _)| order)
+}
+
+/// For each operation, record how much of the sorted prefix must finish first.
+pub(super) fn execution_plan(
+    operations: &[BatchOperation],
+) -> Result<(ExecutionOrder, Vec<usize>), Error> {
     validate_ids(operations)?;
 
     let id_to_index = build_id_index(operations)?;
     let capture_var_to_op = capture_providers(operations);
 
     let adjacency = build_adjacency(operations, &id_to_index, &capture_var_to_op)?;
-    topological_sort(operations, &adjacency)
+    let order = topological_sort(operations, &adjacency)?;
+    let mut ready_after = vec![0; operations.len()];
+    for (position, &source) in order.iter().enumerate() {
+        for &target in &adjacency[source] {
+            ready_after[target] = position + 1;
+        }
+    }
+    Ok((order, ready_after))
 }
 
 /// Checks whether the batch uses any dependency features.

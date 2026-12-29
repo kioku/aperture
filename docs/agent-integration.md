@@ -417,7 +417,7 @@ same bounded diagnostics; intentionally requested successful API output is uncha
 
 When operations depend on each other's results, Aperture supports **variable capture and interpolation** within batch files. This enables multi-step workflows like "Create User → capture ID → Get User by ID → Add to Group" in a single batch invocation.
 
-Aperture automatically detects when a batch uses dependency features and switches from concurrent to sequential execution. Existing batch files without dependency features continue to run concurrently with no changes required.
+Aperture detects dependencies automatically. In dependent batches, adjacent ready GETs may overlap. Writes run alone. Use `--batch-concurrency 1` for fully serial execution.
 
 #### Batch File Format
 
@@ -516,18 +516,18 @@ Aperture automatically selects the execution path based on the batch content:
 | Condition | Execution Path | Behavior |
 |-----------|---------------|----------|
 | No operation uses `capture`, `capture_append`, or `depends_on` | **Concurrent** (original) | Parallel execution with concurrency/rate-limit controls |
-| Any operation uses `capture`, `capture_append`, or `depends_on` | **Dependent** (new) | Sequential in topological order with variable interpolation |
+| Any operation uses `capture`, `capture_append`, or `depends_on` | **Dependent** | Topological order with bounded groups of ready GETs |
 
 The dependent path:
 1. Validates the dependency graph (cycle detection, missing references, required IDs, duplicate IDs).
 2. Topologically sorts operations (Kahn's algorithm). Operations without dependencies preserve their original relative order.
-3. Executes operations one at a time in sorted order.
-4. Before each operation: interpolates `{{variables}}` in args.
-5. After each operation: extracts captures into the variable store.
+3. Groups consecutive ready GETs up to the concurrency limit. Rate-limited batches, dry runs and requests with dynamic command names stay serial.
+4. Interpolates variables from completed groups. A write waits for all preceding reads in the sorted plan.
+5. Applies captures in plan order even when responses arrive out of order.
 
-#### Atomic Execution
+#### Failure handling
 
-In dependent mode, execution halts immediately on the first failure. Subsequent operations are marked as **"Skipped due to prior failure"** and no further HTTP requests are made. This prevents cascading errors and ensures the agent receives a clear signal about which step failed.
+A failed group stops the plan. Other reads in that group may complete. Later groups are skipped, including any pending writes. Earlier requests are never rolled back.
 
 ```
 Starting dependent batch execution: 3 operations
