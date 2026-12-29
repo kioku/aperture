@@ -110,6 +110,10 @@ lto = "fat"          # Link-time optimization
 codegen-units = 1    # Single codegen unit
 panic = "abort"      # Smaller panic handler
 
+# Optimize native trust store parsing during HTTP client startup.
+[profile.release.package.rustls-pki-types]
+opt-level = 2
+
 # Minimal size profile - smallest possible binary
 [profile.minimal]
 inherits = "release"
