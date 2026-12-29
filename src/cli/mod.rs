@@ -399,6 +399,9 @@ pub enum Commands {
         /// Must start with a letter or digit; may contain letters, digits, dots, hyphens, or underscores (max 64 chars).
         #[arg(long, value_name = "API", help = "Search only in specified API")]
         api: Option<String>,
+        /// Compact JSON. Include input and response schemas for a unique match. Show up to five candidates otherwise.
+        #[arg(long, conflicts_with_all=["verbose","format"])]
+        schema: bool,
         /// Show detailed results including paths and parameters
         #[arg(long, help = "Show detailed information for each result")]
         verbose: bool,

@@ -22,7 +22,7 @@ Work within the operator's stated scope. Obtain explicit authorization for destr
 
 1. Identify the executable with `aperture build-info --json`. It reports package version, source revision, and clean/dirty/unknown source state; it is identity, not attestation. `aperture --help` lists native commands.
 2. Run `aperture config api list` (or its JSON form below). Choose the intended context; do not register duplicate contexts or assume a service exists.
-3. Run `aperture commands <api>`, then inspect the chosen operation's help and manifest. For intent-based discovery use search; for orientation use overview; for detailed reference use docs.
+3. Run `aperture search TERM --api API --schema`. One match includes parameter flags and declared request and response shapes. Multiple matches show up to five candidates. Narrow the query and verify the intended command. For missing schemas or unsupported flags, check `aperture docs` and current help.
 4. Read relevant local workflows with `aperture skills list --json` and `aperture skills get <name> --full --json`. Required API reporting means local configuration only, not authentication or remote health.
 5. Establish the target, permission, required inputs, expected result, and verification read. Construct a dry run before an unfamiliar or consequential request. Execute only within scope, inspect every result, then verify the outcome.
 
@@ -224,7 +224,7 @@ Batches are not transactions. With `--json-errors`, inspect `batch_execution_sum
 
 ## Use and manage workflow skills
 
-`aperture skills get core --full` returns this entire embedded handbook. Reading it does not execute requests or install anything. The core is protected from replacement/removal. The discovery stub tells an agent to fetch these version-matched instructions instead of relying on an old copied guide.
+`aperture skills get core --full` returns this entire embedded handbook. Reading it does not execute requests or install anything. The core is protected from replacement/removal. Use these version-matched instructions when scoped discovery leaves questions.
 
 ```sh
 aperture skills list --json
