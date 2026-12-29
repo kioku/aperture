@@ -144,7 +144,7 @@ async fn independent_results_keep_their_own_transport_state() {
         .await;
     let out = run(
         &server.uri(),
-        &json!([{"id":"a","args":["items","create"]},{"id":"b","args":["unknown"]}]),
+        &json!([{"id":"a","args":["items","create"]},{"id":"b","args":["items","create","--body","{"]}]),
         &["--batch-strict"],
     );
     let r = rows(&out);
@@ -578,4 +578,23 @@ async fn reject_shared_key_but_send_operation_header() {
         .status
         .success());
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn fixed_command_errors_precede_all_writes() {
+    let server = MockServer::start().await;
+    for args in [
+        json!(["items", "private-command"]),
+        json!(["items", "inspect", "--private-option", "example"]),
+        json!(["items", "inspect", "--private-option", "{{value}}"]),
+        json!(["items", "inspect", "--header"]),
+    ] {
+        let operations = json!([{"id":"write","args":["items","create"],"capture":{"value":".value"}},
+                      {"id":"next","args":args,"depends_on":["write"]}]);
+        let out = run(&server.uri(), &operations, &["--batch-strict"]);
+        assert!(!out.status.success());
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("operations[1]") && !error.contains("private-"));
+    }
 }

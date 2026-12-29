@@ -388,8 +388,8 @@ For APIs supporting idempotency, use a distinct stable `Idempotency-Key` in each
 Use `--batch-strict --json-errors` with `--batch-file` for machine-checked completion.
 Strict mode requires a nonempty batch with unique, nonblank IDs before any request.
 It rejects unknown fields, unresolved capture references (including headers and
-body file paths), missing dependencies and cycles before dispatch. Command and
-response validation still happen at execution time. Earlier writes are never rolled back.
+body file paths), missing dependencies and cycles before dispatch. Strict mode also checks fixed commands and argument structure. Body files, captured
+values, parameter constraints and response data are checked at execution time. Earlier writes are never rolled back.
 It checks result IDs against the input in order. Failed or skipped operations still
 exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
 

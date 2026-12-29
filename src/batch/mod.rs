@@ -364,7 +364,7 @@ impl BatchProcessor {
         };
         apply_batch_header_defaults(&mut batch_file);
         if !self.receipts.is_empty() {
-            preflight::validate(&batch_file.operations)?;
+            preflight::validate(spec, &batch_file.operations)?;
             self.disable_guard_cache(&mut batch_file.operations);
         }
         if graph::has_dependencies(&batch_file.operations) {
