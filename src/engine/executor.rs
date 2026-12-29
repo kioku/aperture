@@ -2657,7 +2657,7 @@ pub fn apply_jq_filter_with_diagnostics(
 }
 
 #[cfg(feature = "jq")]
-fn apply_jq_filter_value(json_value: Value, filter: &str) -> Result<String, Error> {
+fn compile_filter(filter: &str) -> Result<jaq_core::Filter<data::JustLut<Val>>, Error> {
     // Use jaq v3.x (pure Rust implementation)
     use jaq_core::load::{Arena, File, Loader};
     use jaq_core::Compiler;
@@ -2683,11 +2683,20 @@ fn apply_jq_filter_value(json_value: Value, filter: &str) -> Result<String, Erro
         .load(&arena, program)
         .map_err(|errs| Error::jq_filter_error(filter, format!("Parse error: {errs:?}")))?;
 
-    let filter_fn = Compiler::default()
+    Compiler::default()
         .with_funs(funs)
         .compile(modules)
-        .map_err(|errs| Error::jq_filter_error(filter, format!("Compilation error: {errs:?}")))?;
+        .map_err(|errs| Error::jq_filter_error(filter, format!("Compilation error: {errs:?}")))
+}
 
+#[cfg(feature = "jq")]
+pub(crate) fn valid_batch_filter(filter: &str) -> bool {
+    compile_filter(filter).is_ok()
+}
+
+#[cfg(feature = "jq")]
+fn apply_jq_filter_value(json_value: Value, filter: &str) -> Result<String, Error> {
+    let filter_fn = compile_filter(filter)?;
     let jaq_value: Val = serde_json::from_value(json_value)
         .map_err(|e| Error::serialization_error(format!("Failed to convert filter input: {e}")))?;
     let ctx = Ctx::<data::JustLut<Val>>::new(&filter_fn.lut, Vars::new([]));
@@ -2739,13 +2748,33 @@ fn apply_jq_filter_value(json_value: Value, filter: &str) -> Result<String, Erro
 }
 
 #[cfg(not(feature = "jq"))]
-const BASIC_JQ_ADVANCED_FEATURES: &[&str] = &["[", "]", "|", "(", ")", "select", "map", "length"];
+pub(crate) fn valid_batch_filter(filter: &str) -> bool {
+    if matches!(filter, "." | ".[]") {
+        return true;
+    }
+    let Some(path) = filter
+        .strip_prefix(".[].")
+        .or_else(|| filter.strip_prefix('.'))
+    else {
+        return false;
+    };
+    path.split('.').all(valid_path_segment)
+}
 
 #[cfg(not(feature = "jq"))]
-fn uses_advanced_jq_features(filter: &str) -> bool {
-    BASIC_JQ_ADVANCED_FEATURES
-        .iter()
-        .any(|needle| filter.contains(needle))
+fn valid_path_segment(segment: &str) -> bool {
+    let mut parts = segment.split('[');
+    let field = parts.next().unwrap_or_default();
+    let valid_field = !field.is_empty()
+        && field
+            .chars()
+            .all(|c| c.is_alphanumeric() || c == '_' || c == '-');
+    (valid_field || segment.starts_with('['))
+        && parts.all(|part| {
+            part.strip_suffix(']').is_some_and(|index| {
+                index.bytes().all(|c| c.is_ascii_digit()) && index.parse::<usize>().is_ok()
+            })
+        })
 }
 
 #[cfg(not(feature = "jq"))]
@@ -2797,7 +2826,7 @@ fn basic_jq_filter_value(json_value: &Value, filter: &str) -> Result<Value, Erro
 #[cfg(not(feature = "jq"))]
 /// Basic JQ-like functionality for common cases
 fn apply_basic_jq_filter(json_value: &Value, filter: &str) -> Result<String, Error> {
-    if uses_advanced_jq_features(filter) {
+    if !valid_batch_filter(filter) {
         tracing::warn!(name: "aperture.advanced_jq_unavailable", "Advanced JQ features require building with --features jq. \
              Currently only basic field access is supported (e.g., '.field', '.nested.field'). \
              To enable full JQ support: cargo install aperture-cli --features jq"
@@ -2824,8 +2853,17 @@ fn get_nested_field(json_value: &Value, field_path: &str) -> Value {
 
 #[cfg(not(feature = "jq"))]
 fn resolve_nested_field_segment<'a>(current: &'a Value, part: &str) -> Option<&'a Value> {
-    if let Some(index) = parse_bracket_index(part) {
-        return current.as_array().and_then(|arr| arr.get(index));
+    if let Some((field, _)) = part.split_once('[') {
+        let value = if field.is_empty() {
+            current
+        } else {
+            current.get(field)?
+        };
+        return part[field.len()..]
+            .split_inclusive(']')
+            .try_fold(value, |value, index| {
+                value.as_array()?.get(parse_bracket_index(index)?)
+            });
     }
 
     match current {

@@ -97,7 +97,7 @@ pub struct ExecutionFlags {
     #[arg(
         long,
         value_name = "FILTER",
-        help = "Apply JQ filter to JSON output (e.g., '.name', '.[] | select(.active)', '.batch_execution_summary.operations[] | select(.success == false)')"
+        help = "Filter JSON (e.g. .name or .items[0].id). Inspect --describe-json --jq .batch for filter support"
     )]
     pub jq: Option<String>,
 
@@ -105,7 +105,7 @@ pub struct ExecutionFlags {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Path to batch file (JSON or YAML) containing multiple operations"
+        help = "Read JSON or YAML from PATH or - for stdin. Use --batch-strict for preflight. See --describe-json --jq .batch"
     )]
     pub batch_file: Option<String>,
 

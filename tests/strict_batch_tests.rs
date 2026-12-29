@@ -1,8 +1,18 @@
 use serde_json::{json, Value};
-use std::process::{Command, Output};
+use std::io::Write;
+use std::process::{Command, Output, Stdio};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 fn run(url: &str, operations: &Value, flags: &[&str]) -> Output {
+    run_plan(
+        url,
+        &json!({"operations":operations}).to_string(),
+        flags,
+        false,
+    )
+}
+
+fn run_plan(url: &str, plan: &str, flags: &[&str], stdin: bool) -> Output {
     let dir = tempfile::tempdir().unwrap();
     let cli = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_aperture"));
@@ -19,24 +29,35 @@ fn run(url: &str, operations: &Value, flags: &[&str]) -> Output {
         .unwrap()
         .status
         .success());
-    std::fs::write(
-        dir.path().join("batch.json"),
-        json!({"operations":operations}).to_string(),
-    )
-    .unwrap();
-    cli()
+    let mut command = cli();
+    command
         .args([
             "--json-errors",
             "api",
             "--batch-file",
-            "batch.json",
+            if stdin { "-" } else { "batch.json" },
             "--retry",
             "0",
         ])
         .args(flags)
-        .arg("demo")
-        .output()
+        .arg("demo");
+    if !stdin {
+        std::fs::write(dir.path().join("batch.json"), plan).unwrap();
+        return command.output().unwrap();
+    }
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
         .unwrap()
+        .write_all(plan.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
 }
 
 fn rows(out: &Output) -> Value {
@@ -366,4 +387,58 @@ async fn summary_validation_still_rejects_duplicate_response_keys() {
     assert!(!out.status.success());
     assert_eq!(rows(&out)[1]["dispatch"], "not_sent");
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn invalid_filters_are_rejected_before_any_write() {
+    let server = MockServer::start().await;
+    for invalid in [".private_marker |", "unknown_function(.", ".a + "] {
+        for field in ["capture", "capture_append"] {
+            let operations = json!([
+                {"id":"create","args":["items","create"]},
+                {"id":"read","args":["items","inspect"],(field):{"x":invalid}}
+            ]);
+            let output = run(&server.uri(), &operations, &["--batch-strict"]);
+            assert!(!output.status.success());
+            assert!(!String::from_utf8_lossy(&output.stderr).contains("private_marker"));
+        }
+        let output = run(
+            &server.uri(),
+            &json!([{"id":"create","args":["items","create"]}]),
+            &["--batch-strict", "--jq", invalid],
+        );
+        assert!(!output.status.success());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn stdin_accepts_both_formats_and_rejects_competing_consumers() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"items":[{"id":7}]})))
+        .mount(&server)
+        .await;
+    for flags in [&[][..], &["--batch-strict"]] {
+        for plan in [
+            r#"{"operations":[{"id":"a","args":["items","inspect"],"capture":{"x":".items[0].id"}}]}"#,
+            "operations:\n  - id: a\n    args: [items, inspect]",
+        ] {
+            let out = run_plan(&server.uri(), plan, flags, true);
+            assert!(out.status.success(), "{out:?}");
+        }
+        for args in [
+            json!({"body_file":"-","args":["items","create"]}),
+            json!({"args":["items","create","--body-file","-"]}),
+            json!({"args":["items","create","--body-file=-"]}),
+        ] {
+            let mut op = args;
+            op["id"] = json!("second");
+            let plan = json!({"operations":[{"id":"first","args":["items","create"]},op]});
+            assert!(!run_plan(&server.uri(), &plan.to_string(), flags, true)
+                .status
+                .success());
+        }
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }

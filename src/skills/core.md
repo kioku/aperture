@@ -166,6 +166,15 @@ Batch reads fetch one page by default. Do not combine `--auto-paginate` with `--
 
 Use batch files for independent calls or ordered API workflows. Inspect the live manifest's `batch.operation_schema` and `batch.dependent_workflows` before building a file; no external package installation is required.
 
+For inline work, send compact JSON on stdin. The same document works from a file. Use a quoted shell literal for fixed examples and a JSON serializer for dynamic data.
+
+```bash
+printf '%s' '{"operations":[{"id":"read","args":["items","list-items"]}]}' |
+  aperture --json-errors api --batch-file - --batch-strict --retry 0 myapi
+```
+
+Check `aperture api --describe-json --jq .batch myapi` for the installed filter support. Use simple paths like `.items[0].id` across builds. Strict batches validate filter syntax before dispatch. Missing response fields can still fail after a successful write. With stdin batches, use inline bodies or fixed file paths.
+
 An independent JSON batch for the hypothetical API is:
 
 ```json
