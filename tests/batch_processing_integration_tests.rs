@@ -1032,3 +1032,32 @@ async fn extreme_concurrency_is_rejected_without_panicking() {
         .await;
     assert!(result.is_err());
 }
+
+#[tokio::test]
+async fn failed_batch_returns_control_to_embedding_caller() {
+    use aperture_cli::cli::{commands::api, Cli};
+    use clap::Parser;
+
+    let mut batch = NamedTempFile::new().unwrap();
+    write!(
+        batch,
+        "{}",
+        serde_json::json!({"operations":[{"args":["missing"]}]})
+    )
+    .unwrap();
+    for json in [true, false] {
+        let mut cli = Cli::try_parse_from(["aperture", "api", "--dry-run", "demo"]).unwrap();
+        cli.json_errors = json;
+        let error = api::execute_batch_operations(
+            "demo",
+            batch.path().to_str().unwrap(),
+            &create_test_spec(),
+            None,
+            &cli,
+            cli.execution_flags().unwrap(),
+        )
+        .await
+        .unwrap_err();
+        assert!(api::is_reported_failure(&error));
+    }
+}
