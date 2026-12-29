@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 
 pub(super) struct Receipt {
     id: String,
-    dispatch: OnceLock<Dispatch>,
+    dispatch: OnceLock<(Dispatch, bool)>,
 }
 
 impl BatchProcessor {
@@ -38,12 +38,23 @@ impl BatchProcessor {
         index: usize,
         operation: impl Future<Output = BatchOperationResult>,
     ) -> BatchOperationResult {
-        let Some(receipt) = self.receipts.get(index) else {
-            return operation.await;
+        let mut result = if let Some(receipt) = self.receipts.get(index) {
+            let (result, state) = dispatch::observe(std::pin::pin!(operation)).await;
+            let _ = receipt.dispatch.set((state, result.response.is_some()));
+            result
+        } else {
+            operation.await
         };
-        let (result, state) = dispatch::observe(std::pin::pin!(operation)).await;
-        let _ = receipt.dispatch.set(state);
+        // Captures and receipt metadata are complete before releasing the body.
+        if self.summary_only {
+            result.response = None;
+        }
         result
+    }
+
+    pub(crate) const fn summary_only(mut self, enabled: bool) -> Self {
+        self.summary_only = enabled;
+        self
     }
 
     pub(crate) fn check_coverage(&self, result: &BatchResult) -> Result<(), Error> {
@@ -70,13 +81,13 @@ impl BatchProcessor {
             return;
         };
         let observation = receipt.dispatch.get();
-        let state = observation.copied().unwrap_or_default();
+        let (state, had_response) = observation.copied().unwrap_or_default();
         let dispatch = match (state.attempts, state.status) {
             (0, _) => "not_sent",
             (_, Some(_)) => "responded",
             (_, None) => "unknown",
         };
-        let outcome = match (observation, result.success, result.response.is_some()) {
+        let outcome = match (observation, result.success, had_response) {
             (None, _, _) => "skipped",
             (_, true, _) => "success",
             (_, false, true) => "capture_failed",
@@ -93,6 +104,32 @@ impl BatchProcessor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn only_summary_mode_releases_responses_after_capture() {
+        for summary in [false, true] {
+            let mut processor =
+                BatchProcessor::new(super::super::BatchConfig::default()).summary_only(summary);
+            let batch: BatchFile =
+                serde_json::from_str(r#"{"operations":[{"id":"a","args":["read"]}]}"#).unwrap();
+            processor.require_ids(&batch).unwrap();
+            let result = processor
+                .record_operation(0, async {
+                    BatchOperationResult {
+                        operation: batch.operations[0].clone(),
+                        success: false,
+                        error: Some("capture failed".into()),
+                        response: Some("body".into()),
+                        duration: std::time::Duration::ZERO,
+                    }
+                })
+                .await;
+            assert_eq!(result.response.as_deref(), (!summary).then_some("body"));
+            let mut row = serde_json::json!({});
+            processor.add_receipt(0, &result, &mut row);
+            assert_eq!(row["outcome"], "capture_failed");
+        }
+    }
+
     #[test]
     fn missing_result_is_not_success() {
         let mut p = BatchProcessor::new(super::super::BatchConfig::default());

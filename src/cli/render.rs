@@ -191,6 +191,29 @@ pub fn render_result_to_string(
     }
 }
 
+pub(crate) fn render_batch_execution_result(
+    result: &ExecutionResult,
+    output_format: &OutputFormat,
+    jq_filter: Option<&str>,
+    suppress_output: bool,
+    operation: &crate::batch::BatchOperation,
+) -> Result<String, Error> {
+    if suppress_output {
+        let output = render_result_to_string(result, output_format, jq_filter)?;
+        return Ok(output.unwrap_or_default());
+    }
+
+    render_result(result, output_format, jq_filter)?;
+
+    Ok(format!(
+        "Successfully executed operation: {}",
+        operation
+            .id
+            .as_deref()
+            .unwrap_or(crate::constants::DEFAULT_OPERATION_NAME)
+    ))
+}
+
 /// Renders extended examples for a command to stdout.
 ///
 /// # Errors

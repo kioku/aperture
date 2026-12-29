@@ -212,6 +212,7 @@ struct BatchRequestPolicy {
 
 /// Batch processor for executing multiple API operations
 pub struct BatchProcessor {
+    summary_only: bool,
     collections: Arc<std::collections::HashMap<String, String>>,
     receipts: Vec<strict::Receipt>,
     config: BatchConfig,
@@ -255,6 +256,7 @@ impl BatchProcessor {
         Self {
             config,
             receipts: Vec::new(),
+            summary_only: false,
             collections: Arc::default(),
             http_clients: crate::engine::executor::HttpClientPool::default(),
             proxy_override,
@@ -888,30 +890,6 @@ impl BatchProcessor {
         }))
     }
 
-    fn render_batch_execution_result(
-        result: &crate::invocation::ExecutionResult,
-        output_format: &crate::cli::OutputFormat,
-        jq_filter: Option<&str>,
-        suppress_output: bool,
-        operation: &BatchOperation,
-    ) -> Result<String, Error> {
-        if suppress_output {
-            let output =
-                crate::cli::render::render_result_to_string(result, output_format, jq_filter)?;
-            return Ok(output.unwrap_or_default());
-        }
-
-        crate::cli::render::render_result(result, output_format, jq_filter)?;
-
-        Ok(format!(
-            "Successfully executed operation: {}",
-            operation
-                .id
-                .as_deref()
-                .unwrap_or(crate::constants::DEFAULT_OPERATION_NAME)
-        ))
-    }
-
     fn validate_batch_response_type(spec: &CachedSpec, operation_id: &str) -> Result<(), Error> {
         let target = spec
             .commands
@@ -968,6 +946,38 @@ impl BatchProcessor {
         http_clients: crate::engine::executor::HttpClientPool,
         provenance: Option<(&BatchOperation, &interpolation::VariableStore)>,
     ) -> Result<String, Error> {
+        let result = Self::execute_batch_call(
+            spec,
+            operation,
+            global_config,
+            base_url,
+            dry_run,
+            request_policy,
+            http_clients,
+            provenance,
+        )
+        .await?;
+        crate::cli::render::render_batch_execution_result(
+            &result,
+            output_format,
+            jq_filter,
+            suppress_output,
+            operation,
+        )
+    }
+
+    /// Executes a single operation from a batch
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_batch_call(
+        spec: &CachedSpec,
+        operation: &BatchOperation,
+        global_config: Option<&GlobalConfig>,
+        base_url: Option<&str>,
+        dry_run: bool,
+        request_policy: BatchRequestPolicy,
+        http_clients: crate::engine::executor::HttpClientPool,
+        provenance: Option<(&BatchOperation, &interpolation::VariableStore)>,
+    ) -> Result<crate::invocation::ExecutionResult, Error> {
         use crate::invocation::ExecutionContext;
 
         let BatchCall {
@@ -997,7 +1007,7 @@ impl BatchProcessor {
             .id
             .as_ref()
             .and_then(|id| request_policy.collections.get(id));
-        let result = if let Some(field) = collect {
+        if let Some(field) = collect {
             Box::pin(collect::execute(
                 spec,
                 call,
@@ -1006,7 +1016,7 @@ impl BatchProcessor {
                 field,
                 request_policy.limiter.as_deref(),
             ))
-            .await?
+            .await
         } else {
             crate::engine::executor::execute_with_resolved_headers(
                 spec,
@@ -1014,16 +1024,8 @@ impl BatchProcessor {
                 ctx,
                 resolved_headers,
             )
-            .await?
-        };
-
-        Self::render_batch_execution_result(
-            &result,
-            output_format,
-            jq_filter,
-            suppress_output,
-            operation,
-        )
+            .await
+        }
     }
 }
 
