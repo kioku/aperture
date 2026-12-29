@@ -175,12 +175,13 @@ When creating a pull request, please include:
 
 ## Release Process
 
-Releases are managed using `cargo-release` and automated via GitHub Actions:
+Keep the major version at zero. Use a minor release for breaking changes or
+significant features. Patch releases preserve compatibility. Document breaking
+changes and migration steps in the changelog.
 
-1. Maintainers run `./scripts/release.sh`
-2. This creates a git tag and pushes it
-3. GitHub Actions builds binaries for all platforms
-4. Release is automatically published with binaries attached
+Update the package version and lockfile together. After review and CI, tag
+the exact verified commit as `vX.Y.Z`. Pushing the tag starts the release
+workflow for crates.io, GitHub binaries and Homebrew.
 
 ## Getting Help
 
