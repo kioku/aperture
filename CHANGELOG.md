@@ -2,15 +2,41 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.3.0] - 2026-12-29
 
-### Added
+### Bug Fixes
 
-- Surface declared parameter descriptions, defaults, enums and scalar constraints in generated help and capability manifests (#289).
+- Preserve metadata through annotated schema references
+- Reject duplicate JSON response keys before normalization
+- Fail closed on JSON decoder limits before response logging
+- Resolve referenced request body schemas
+- Validate effective headers and redact constraint errors
+- Validate effective pagination queries and redact query secrets
+- Suggest scoped help for invalid operation arguments
+- Move the operation name into the collision key
+- Respect batch retry limits and keep diagnostics machine-readable
 
-### Changed
+### Documentation
 
-- Capability manifest `enum_values` now contains native JSON values rather than JSON-encoded strings. Consumers should no longer decode individual values (#289).
+- Update changelog for v0.2.0
+- Clarify zerover and the release process
+- Use native enum_values directly in capability manifests from 0.3.0
+
+### Features
+
+- Surface parameter metadata in help and manifests
+- Validate declared parameter constraints before requests
+
+### Miscellaneous Tasks
+
+- Install pinned binaries and cache only cargo downloads
+
+### Build
+
+- Update audited dependencies and use jiff for cache timestamps
+- Include the mapping lint fix for dependency verification
+- Include the audited dependencies and mapping lint fix
+- Strip unneeded symbols from nix executables
 
 ## [0.2.0] - 2026-10-06
 

@@ -791,7 +791,9 @@ pub fn load_all_specs(
             Ok(spec) => {
                 all_specs.insert(spec_name.clone(), spec);
             }
-            Err(e) => tracing::warn!(spec = spec_name, error = %e, "could not load spec"),
+            Err(e) => {
+                tracing::warn!(name: "aperture.spec_load_failed", spec = spec_name, error = %e, "could not load spec");
+            }
         }
     }
     Ok(all_specs)

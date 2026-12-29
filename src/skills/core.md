@@ -139,6 +139,8 @@ JSON is the default normal response format. Use `--format yaml` or `--format tab
 
 Use `--quiet` to suppress informational output and `--json-errors` for machine-readable failures. Check the process exit status, stdout data, and stderr errors separately. A successful process does not by itself prove that the intended remote state was reached.
 
+With `--json-errors`, retry warnings appear as distinct codes in the error object's optional `warnings` array. For example, `retry_disabled_non_idempotent` means the request was attempted without automatic retries. Check remote state before repeating it. For successful calls or batch summaries, any warning codes appear in a separate JSON object on stderr. Use `APERTURE_LOG_FILE` for detailed tracing. When that file opens, trace warnings go there instead.
+
 ```sh
 aperture --quiet --json-errors api --no-cache myapi items get-item --id 123
 aperture api --jq '.id' myapi items get-item --id 123
@@ -156,7 +158,9 @@ aperture api --auto-paginate --retry 0 myapi items list-items
 
 Auto-pagination detects cursor, offset, or Link-header strategies from the spec. If no strategy is known it can warn and execute once; do not report that as complete pagination. Output is **NDJSON**, not one JSON array. `--jq` and normal formatting do not transform this stream; filter externally only if needed and preserve failure handling. With JSON errors, a mid-stream failure can appear as a final error record on stdout after valid items. Check exit status and error records before treating partial results as complete.
 
-Auto-pagination is not applied inside batch operations. A batch list request still needs explicit page/cursor handling. Binary responses cannot paginate. If metadata or the service disagrees, discover the real pagination contract and report the gap rather than silently truncating data.
+With `--batch-strict`, use `depends_on: [{id: inspect, path: /ready, equals: true}]` to require a JSON value before dispatch. A mismatch reports `guard_failed` and `not_sent`. Capturing a boolean alone does not guard a write.
+
+Batch reads fetch one page by default. Do not combine `--auto-paginate` with `--batch-file`. For a cursor GET with explicit null termination use `--batch-collect ID=FIELD` to collect a top-level array into `.items` and `.count` before capture. Require downstream checks to depend on that ID. Collection implies `--batch-strict`, which requires unique nonblank IDs and adds dispatch, attempt, HTTP status and outcome fields to JSON summaries. Reconcile uncertain writes before retrying.
 
 ## Compose batches and dependent workflows
 
@@ -194,7 +198,7 @@ operations:
     args: [items, get-item, --id, '{{item_id}}']
 ```
 
-Dependency-bearing batches run sequentially in topological order, not concurrently by graph wave. Missing IDs/dependencies, cycles, undefined variables, and failed captures are errors. On failure later operations are skipped; completed calls are **not rolled back**. A dependent dry-run validates request construction, not response captures: capture queries can fail because dry-run request details are not real API responses. Inspect individual requests separately; do not weaken captures to make a dry run look successful.
+Dependent batches can overlap adjacent ready GETs. Writes run alone. Use `--batch-concurrency 1` for serial execution. Missing IDs/dependencies, cycles, undefined variables, and failed captures are errors. On failure the current read group can finish. Later groups are skipped. Completed calls are **not rolled back**. A dependent dry-run validates request construction, not response captures: capture queries can fail because dry-run request details are not real API responses. Inspect individual requests separately; do not weaken captures to make a dry run look successful.
 
 Batches are not transactions. With `--json-errors`, inspect `batch_execution_summary.operations` and every operation's success/error status, not just a summary count. Keep a record of successful mutations and reconcile uncertain outcomes before retrying a whole batch. Verify resulting state using discovered read operations.
 

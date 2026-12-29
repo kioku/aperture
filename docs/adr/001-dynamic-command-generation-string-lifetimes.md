@@ -1,7 +1,7 @@
 # ADR-001: Dynamic Command Generation String Lifetimes
 
 ## Status
-Accepted
+Superseded. The clap `string` feature supports owned dynamic names. Batch processing builds multiple trees per process, so each tree now releases its names when dropped. The original decision follows.
 
 ## Context
 When implementing the dynamic command generator for Aperture (Phase 4), we encountered a significant challenge with clap 4.5.40's string lifetime requirements. The clap library requires `'static` lifetimes for command names, argument names, and other string values when building command trees dynamically.

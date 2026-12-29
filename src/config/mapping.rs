@@ -162,7 +162,7 @@ fn validate_no_collisions(commands: &[CachedCommand]) -> Result<(), Error> {
         }
 
         // Check primary name collision
-        let key = (group.clone(), name.clone());
+        let key = (group.clone(), name);
         if let Some(existing_op) = seen.get(&key) {
             return Err(Error::invalid_config(format!(
                 "Command mapping collision: operations '{}' and '{}' both resolve to '{} {}'",

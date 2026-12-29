@@ -24,13 +24,27 @@ pub type ExecutionOrder = Vec<usize>;
 ///
 /// Returns an error if any validation rule is violated or a cycle is detected.
 pub fn resolve_execution_order(operations: &[BatchOperation]) -> Result<ExecutionOrder, Error> {
+    execution_plan(operations).map(|(order, _)| order)
+}
+
+/// For each operation, record how much of the sorted prefix must finish first.
+pub(super) fn execution_plan(
+    operations: &[BatchOperation],
+) -> Result<(ExecutionOrder, Vec<usize>), Error> {
     validate_ids(operations)?;
 
     let id_to_index = build_id_index(operations)?;
-    let capture_var_to_op = build_capture_index(operations, &id_to_index);
+    let capture_var_to_op = capture_providers(operations);
 
     let adjacency = build_adjacency(operations, &id_to_index, &capture_var_to_op)?;
-    topological_sort(operations, &adjacency)
+    let order = topological_sort(operations, &adjacency)?;
+    let mut ready_after = vec![0; operations.len()];
+    for (position, &source) in order.iter().enumerate() {
+        for &target in &adjacency[source] {
+            ready_after[target] = position + 1;
+        }
+    }
+    Ok((order, ready_after))
 }
 
 /// Checks whether the batch uses any dependency features.
@@ -110,18 +124,9 @@ fn build_id_index(operations: &[BatchOperation]) -> Result<HashMap<&str, usize>,
 /// For `capture` (scalar) variables there is typically one provider.
 /// For `capture_append` (list) variables there may be many — all must complete
 /// before a consumer can safely interpolate the accumulated list.
-fn build_capture_index<'a>(
-    operations: &'a [BatchOperation],
-    id_to_index: &HashMap<&'a str, usize>,
-) -> HashMap<&'a str, Vec<usize>> {
+pub(super) fn capture_providers(operations: &[BatchOperation]) -> HashMap<&str, Vec<usize>> {
     let mut map: HashMap<&str, Vec<usize>> = HashMap::new();
-    for op in operations {
-        let Some(id) = op.id.as_deref() else {
-            continue;
-        };
-        let Some(&idx) = id_to_index.get(id) else {
-            continue;
-        };
+    for (idx, op) in operations.iter().enumerate() {
         if let Some(captures) = &op.capture {
             for var_name in captures.keys() {
                 map.entry(var_name.as_str()).or_default().push(idx);
@@ -146,9 +151,7 @@ fn extract_variable_references(s: &str) -> Vec<&str> {
             break;
         };
         let var_name = &after_open[..end];
-        if !var_name.is_empty() {
-            vars.push(var_name);
-        }
+        vars.push(var_name);
         remaining = &after_open[end + 2..];
     }
     vars
@@ -193,16 +196,21 @@ fn explicit_dependencies(
     Ok(deps)
 }
 
+pub(super) fn references(operation: &BatchOperation) -> impl Iterator<Item = &str> {
+    operation
+        .args
+        .iter()
+        .chain(operation.headers.values())
+        .chain(&operation.body_file)
+        .flat_map(|arg| extract_variable_references(arg))
+}
+
 fn implicit_dependencies<'a>(
     operation: &'a BatchOperation,
     operation_index: usize,
     capture_var_to_op: &'a HashMap<&str, Vec<usize>>,
 ) -> impl Iterator<Item = usize> + 'a {
-    operation
-        .args
-        .iter()
-        .chain(operation.headers.values())
-        .flat_map(|arg| extract_variable_references(arg))
+    references(operation)
         .filter_map(|var| capture_var_to_op.get(var))
         .flat_map(|indices| indices.iter().copied())
         .filter(move |&idx| idx != operation_index)

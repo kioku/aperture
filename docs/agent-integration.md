@@ -95,11 +95,14 @@ Parameter manifest entries optionally include `minimum`, `maximum`,
 `exclusive_minimum`, `exclusive_maximum`, `min_length`, `max_length`, and `pattern`.
 Exclusive-bound flags are omitted when false. Integer and number `format` values
 use their OpenAPI spelling (for example, `int32`, `int64`, or `double`).
-`enum_values` contains native JSON values: `["small", "large"]` or `[10, 20]`,
-not JSON-encoded strings. Consumers that previously decoded each enum string
-should use these values directly. Existing `default_value` strings are unchanged.
-These metadata fields are informational; pre-send constraint validation is not
-implemented by this change, including in `--dry-run`.
+Since 0.3.0, `enum_values` contains native JSON values such as
+`["small", "large"]` or `[10, 20]`. Use each value directly. Rust consumers
+should accept `Vec<serde_json::Value>` for this field. Existing `default_value`
+strings are unchanged.
+
+Aperture checks supported parameter constraints before sending a request,
+including during `--dry-run`. If a value fails validation, check the operation
+help for the declared constraints and correct the value before retrying.
 
 Metadata also follows single-branch `allOf` wrappers that only annotate a schema
 (for example, a description alongside a referenced schema). Compositions with
@@ -283,7 +286,25 @@ aperture api myapi --describe-json | jq '.commands[][] | select(.pagination.supp
 
 **Flag interactions:** `--jq` and `--format` are ignored when `--auto-paginate` is active (a warning is emitted for `--jq`). Output is always NDJSON — apply jq externally via pipe: `aperture api myapi --auto-paginate users list | jq '.name'`.
 
-**Batch interaction:** `--auto-paginate` is not applied inside batch operations. Each batch operation executes as a single request. To paginate within a batch workflow, use `capture` / `capture_append` with explicit cursor forwarding across dependent operations.
+**Batch interaction.** Ordinary batch reads fetch a single page. Combining
+`--auto-paginate` with `--batch-file` fails before dispatch. For a cursor GET,
+select the batch ID and top-level array field explicitly, for example
+`aperture api --batch-file reads.json --batch-collect scan=entries demo`.
+Repeat the flag for other IDs. This implies strict batch IDs.
+
+The operation needs cursor metadata and a declared query parameter. Start
+without a cursor. Each HTTP 200 page must have the selected array and a cursor
+field containing a nonblank string, unsigned integer or explicit terminal null.
+Collection rejects missing fields, repeated pages, partial responses, redirects,
+and Link headers. It disables cache and retries and honors the batch rate limit.
+Each collection allows 100 pages, 10,000 items, 30 seconds and 8 MiB of response
+bodies in total. A lower response byte limit also bounds the total.
+
+Only a complete traversal provides a result such as `{"items":[1,2],"count":2}` to captures.
+Use `depends_on` for operations that require the complete result. Independent
+operations can still run. A dry run constructs the initial request only.
+A completed traversal cannot guarantee a stable snapshot of a changing service.
+
 
 ## Batch Operations
 
@@ -333,6 +354,41 @@ aperture api my-api --batch-file operations.json --batch-rate-limit 10
 aperture api my-api --batch-file operations.json --json-errors
 ```
 
+Use `--batch-strict --json-errors` with `--batch-file` for machine-checked completion.
+Strict mode requires a nonempty batch with unique, nonblank IDs before any request.
+It rejects unknown fields, unresolved capture references (including headers and
+body file paths), missing dependencies and cycles before dispatch. Command and
+response validation still happen at execution time. Earlier writes are never rolled back.
+It checks result IDs against the input in order. Failed or skipped operations still
+exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
+
+- `outcome` is `success`, `failed`, `capture_failed`, `guard_failed`, `incomplete` (collection failed) or `skipped`.
+- `dispatch` is `not_sent` (includes dry runs and cache hits), `unknown` (a send was attempted without receiving headers) or `responded`.
+- `attempts` counts transport attempts. `http_status` is the latest attempt's status or null.
+
+With `--batch-strict`, a dependency can require a response value before dispatch.
+
+```yaml
+operations:
+  - id: inspect
+    args: [items, inspect]
+  - id: apply
+    args: [items, apply]
+    depends_on:
+      - {id: inspect, path: /ready, equals: true}
+```
+
+All conditions must match. Use a JSON Pointer and a literal JSON scalar. Boolean
+`true` differs from the string `"true"`, and a missing path differs from null.
+Guard sources bypass the response cache. A mismatch preserves the source receipt,
+marks the dependent operation `guard_failed` and `not_sent`, then stops the batch.
+Dry runs check the file but cannot verify response values. Older parsers reject
+the object form. A readiness check cannot prevent changes between requests.
+
+A POST can return 201 and then fail capture. A missing response also leaves the
+write uncertain. Reconcile by reading state before retrying. Strict mode does
+not add retries, persist receipts or guarantee that a write committed.
+
 Batch summaries omit operation `args` in JSON and text: literal, environment-expanded,
 body and captured arguments may contain secrets. Failures report a safe category and
 numeric HTTP status when available, rather than parser/server/capture error text.
@@ -361,7 +417,7 @@ same bounded diagnostics; intentionally requested successful API output is uncha
 
 When operations depend on each other's results, Aperture supports **variable capture and interpolation** within batch files. This enables multi-step workflows like "Create User → capture ID → Get User by ID → Add to Group" in a single batch invocation.
 
-Aperture automatically detects when a batch uses dependency features and switches from concurrent to sequential execution. Existing batch files without dependency features continue to run concurrently with no changes required.
+Aperture detects dependencies automatically. In dependent batches, adjacent ready GETs may overlap. Writes run alone. Use `--batch-concurrency 1` for fully serial execution.
 
 #### Batch File Format
 
@@ -460,18 +516,18 @@ Aperture automatically selects the execution path based on the batch content:
 | Condition | Execution Path | Behavior |
 |-----------|---------------|----------|
 | No operation uses `capture`, `capture_append`, or `depends_on` | **Concurrent** (original) | Parallel execution with concurrency/rate-limit controls |
-| Any operation uses `capture`, `capture_append`, or `depends_on` | **Dependent** (new) | Sequential in topological order with variable interpolation |
+| Any operation uses `capture`, `capture_append`, or `depends_on` | **Dependent** | Topological order with bounded groups of ready GETs |
 
 The dependent path:
 1. Validates the dependency graph (cycle detection, missing references, required IDs, duplicate IDs).
 2. Topologically sorts operations (Kahn's algorithm). Operations without dependencies preserve their original relative order.
-3. Executes operations one at a time in sorted order.
-4. Before each operation: interpolates `{{variables}}` in args.
-5. After each operation: extracts captures into the variable store.
+3. Groups consecutive ready GETs up to the concurrency limit. Rate-limited batches, dry runs and requests with dynamic command names stay serial.
+4. Interpolates variables from completed groups. A write waits for all preceding reads in the sorted plan.
+5. Applies captures in plan order even when responses arrive out of order.
 
-#### Atomic Execution
+#### Failure handling
 
-In dependent mode, execution halts immediately on the first failure. Subsequent operations are marked as **"Skipped due to prior failure"** and no further HTTP requests are made. This prevents cascading errors and ensures the agent receives a clear signal about which step failed.
+A failed group stops the plan. Other reads in that group may complete. Later groups are skipped, including any pending writes. Earlier requests are never rolled back.
 
 ```
 Starting dependent batch execution: 3 operations
