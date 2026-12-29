@@ -170,9 +170,9 @@ fn batch_operation_fields() -> Vec<BatchFieldInfo> {
         },
         BatchFieldInfo {
             name: "depends_on".into(),
-            field_type: "string[]".into(),
+            field_type: "(string | {id, path, equals})[]".into(),
             required: false,
-            description: "Explicit dependency on other operations by id. This operation waits until all listed operations have completed. Dependencies can also be inferred from {{variable}} usage.".into(),
+            description: "Wait for every listed operation. In strict mode a dependency object also requires a JSON Pointer path to match a scalar equals value in that response. Dependencies can also be inferred from {{variable}} usage.".into(),
         },
         BatchFieldInfo {
             name: "use_cache".into(),

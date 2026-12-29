@@ -158,6 +158,8 @@ aperture api --auto-paginate --retry 0 myapi items list-items
 
 Auto-pagination detects cursor, offset, or Link-header strategies from the spec. If no strategy is known it can warn and execute once; do not report that as complete pagination. Output is **NDJSON**, not one JSON array. `--jq` and normal formatting do not transform this stream; filter externally only if needed and preserve failure handling. With JSON errors, a mid-stream failure can appear as a final error record on stdout after valid items. Check exit status and error records before treating partial results as complete.
 
+With `--batch-strict`, use `depends_on: [{id: inspect, path: /ready, equals: true}]` to require a JSON value before dispatch. A mismatch reports `guard_failed` and `not_sent`. Capturing a boolean alone does not guard a write.
+
 Batch reads fetch one page by default. Do not combine `--auto-paginate` with `--batch-file`. For a cursor GET with explicit null termination use `--batch-collect ID=FIELD` to collect a top-level array into `.items` and `.count` before capture. Require downstream checks to depend on that ID. Collection implies `--batch-strict`, which requires unique nonblank IDs and adds dispatch, attempt, HTTP status and outcome fields to JSON summaries. Reconcile uncertain writes before retrying.
 
 ## Compose batches and dependent workflows

@@ -1,6 +1,8 @@
 pub mod capture;
 mod collect;
 pub mod graph;
+mod guard;
+pub(crate) use guard::Guards;
 mod header_provenance;
 pub mod interpolation;
 pub(crate) mod preflight;
@@ -213,6 +215,7 @@ struct BatchRequestPolicy {
 
 /// Batch processor for executing multiple API operations
 pub struct BatchProcessor {
+    pub(crate) guards: Guards,
     summary_only: bool,
     collections: Arc<std::collections::HashMap<String, String>>,
     receipts: Vec<strict::Receipt>,
@@ -257,6 +260,7 @@ impl BatchProcessor {
         Self {
             config,
             receipts: Vec::new(),
+            guards: Guards::new(),
             summary_only: false,
             collections: Arc::default(),
             http_clients: crate::engine::executor::HttpClientPool::default(),
@@ -352,6 +356,7 @@ impl BatchProcessor {
         apply_batch_header_defaults(&mut batch_file);
         if !self.receipts.is_empty() {
             preflight::validate(&batch_file.operations)?;
+            self.disable_guard_cache(&mut batch_file.operations);
         }
         if graph::has_dependencies(&batch_file.operations) {
             self.execute_dependent_batch(
@@ -420,6 +425,15 @@ impl BatchProcessor {
 
         for &idx in &execution_order {
             let operation = &operations[idx];
+            if !dry_run && self.blocked(idx) {
+                results[idx] = Some(Self::failed_batch_operation_result(
+                    operation.clone(),
+                    guard::FAILED.into(),
+                    None,
+                    std::time::Duration::ZERO,
+                ));
+                break;
+            }
 
             if let Some(limiter) = &self.rate_limiter {
                 limiter.until_ready().await;

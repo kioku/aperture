@@ -1,5 +1,5 @@
 //! Strict CLI files must fail before dispatch. Keep the public SDK parser permissive.
-use super::{BatchFile, BatchOperation, BatchProcessor};
+use super::{guard, BatchFile, BatchOperation, BatchProcessor};
 use crate::error::Error;
 use serde_yaml::Value;
 use std::path::Path;
@@ -36,20 +36,15 @@ fn check_fields(value: &Value, allowed: &[&str], location: &str) -> Result<(), E
     Ok(())
 }
 
-fn parse(content: &str) -> Result<BatchFile, Error> {
-    // Mapping rejects duplicate keys in both formats, including repeated dependencies.
-    let doc: Value = serde_json::from_str(content)
-        .or_else(|_| serde_yaml::from_str(content))
-        .map_err(|_| Error::validation_error("Invalid strict batch or duplicate field"))?;
-    check_fields(&doc, &["operations", "metadata"], "batch")?;
-    let metadata = &doc["metadata"];
-    if !metadata.is_null() {
-        check_fields(
-            metadata,
-            &["name", "description", "version", "defaults"],
-            "metadata",
-        )?;
+fn check_metadata(metadata: &Value) -> Result<(), Error> {
+    if metadata.is_null() {
+        return Ok(());
     }
+    check_fields(
+        metadata,
+        &["name", "description", "version", "defaults"],
+        "metadata",
+    )?;
     if !metadata["defaults"].is_null() {
         check_fields(
             &metadata["defaults"],
@@ -57,17 +52,31 @@ fn parse(content: &str) -> Result<BatchFile, Error> {
             "metadata.defaults",
         )?;
     }
-    let entries = doc["operations"]
-        .as_sequence()
+    Ok(())
+}
+
+fn parse(content: &str) -> Result<(BatchFile, guard::Guards), Error> {
+    // Mapping rejects duplicate keys in both formats, including repeated dependencies.
+    let mut doc: Value = serde_json::from_str(content)
+        .or_else(|_| serde_yaml::from_str(content))
+        .map_err(|_| Error::validation_error("Invalid strict batch or duplicate field"))?;
+    check_fields(&doc, &["operations", "metadata"], "batch")?;
+    check_metadata(&doc["metadata"])?;
+    let mut guards = guard::Guards::new();
+    let entries = doc
+        .get_mut("operations")
+        .and_then(Value::as_sequence_mut)
         .ok_or_else(|| Error::validation_error("Expected operations array"))?;
-    for (index, entry) in entries.iter().enumerate() {
+    for (index, entry) in entries.iter_mut().enumerate() {
         check_fields(entry, FIELDS, &format!("operations[{index}]"))?;
+        guard::extract(entry, index, &mut guards)?;
     }
     serde_yaml::from_value(doc)
+        .map(|file| (file, guards))
         .map_err(|_| Error::validation_error("Invalid strict batch field type or missing args"))
 }
 
-pub async fn load(path: &Path) -> Result<BatchFile, Error> {
+pub async fn load(path: &Path) -> Result<(BatchFile, guard::Guards), Error> {
     let content = tokio::fs::read_to_string(path)
         .await
         .map_err(|_| Error::io_error("Unable to read strict batch file"))?;

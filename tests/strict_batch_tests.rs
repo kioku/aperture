@@ -162,3 +162,75 @@ async fn strict_preflight_checks_the_entire_plan_before_dispatch() {
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn guarded_write_requires_every_typed_match() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "flags":[true], "a/b":false, "number":1, "key":"sensitive", "empty":null
+        })))
+        .mount(&server)
+        .await;
+    for (path, expected, ok) in [
+        ("/flags/0", json!(true), true),
+        ("/a~1b", json!(false), true),
+        ("/a~1b", json!(true), false),
+        ("/flags/0", json!("true"), false),
+        ("/number", json!(1), true),
+        ("/empty", Value::Null, true),
+        ("/absent", Value::Null, false),
+        ("/key", json!("sensitive"), true),
+    ] {
+        let start = server.received_requests().await.unwrap().len();
+        let out = run(
+            &server.uri(),
+            &json!([
+                {"id":"source","args":["items","create"]},
+                {"id":"target","args":["items","create"],"depends_on":[
+                    {"id":"source","path":"/flags/0","equals":true},
+                    {"id":"source","path":path,"equals":expected}]},
+                {"id":"end","args":["items","create"],"depends_on":["target"]}
+            ]),
+            &["--batch-strict"],
+        );
+        let r = rows(&out);
+        assert_eq!(out.status.success(), ok);
+        assert_eq!(r[0]["outcome"], "success");
+        assert_eq!(r[0]["http_status"], 201);
+        assert!(!r.to_string().contains("sensitive"));
+        assert_eq!(
+            server.received_requests().await.unwrap().len() - start,
+            if ok { 3 } else { 1 }
+        );
+        if !ok {
+            assert_eq!(r[1]["outcome"], "guard_failed");
+            assert_eq!(r[1]["dispatch"], "not_sent");
+            assert_eq!(r[1]["attempts"], 0);
+            assert_eq!(r[2]["outcome"], "skipped");
+        }
+    }
+}
+
+#[tokio::test]
+async fn malformed_guards_never_dispatch() {
+    let server = MockServer::start().await;
+    for guard in [
+        json!({"id":"source","path":"/flag"}),
+        json!({"id":"source","path":"/a~b","equals":true}),
+        json!({"id":"source","path":"flag","equals":true}),
+        json!({"id":"source","path":"/flag","equals":true,"extra":false}),
+        json!({"id":"source","path":"/flag","equals":[]}),
+    ] {
+        let out = run(
+            &server.uri(),
+            &json!([
+              {"id":"source","args":["items","create"]},
+              {"id":"target","args":["items","create"],"depends_on":[guard]}
+            ]),
+            &["--batch-strict"],
+        );
+        assert!(!out.status.success());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

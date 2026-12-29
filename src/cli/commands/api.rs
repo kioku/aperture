@@ -695,7 +695,7 @@ pub async fn execute_batch_operations(
 ) -> Result<(), Error> {
     let global_config =
         crate::cli::translate::resolve_execution_defaults(execution, global_config.cloned());
-    let mut batch_file = load_batch(batch_file_path, execution).await?;
+    let (mut batch_file, guards) = load_batch(batch_file_path, execution).await?;
     // Explicit operation policy wins over invocation flags, then persisted
     // defaults. Never opt a whole batch into forced non-idempotent retries.
     for operation in &mut batch_file.operations {
@@ -720,6 +720,7 @@ pub async fn execute_batch_operations(
     let mut processor = BatchProcessor::new_with_proxy_override(batch_config, proxy_override)
         .with_no_validate_parameters(execution.no_validate_parameters)
         .summary_only(cli.json_errors);
+    processor.guards = guards;
     configure_batch(&mut processor, &batch_file, execution)?;
     let result = processor
         .execute_batch(
@@ -746,12 +747,14 @@ pub async fn execute_batch_operations(
 async fn load_batch(
     path: &str,
     execution: &ExecutionFlags,
-) -> Result<crate::batch::BatchFile, Error> {
+) -> Result<(crate::batch::BatchFile, crate::batch::Guards), Error> {
     let path = std::path::Path::new(path);
     if execution.batch_strict || !execution.batch_collect.is_empty() {
         crate::batch::preflight::load(path).await
     } else {
-        BatchProcessor::parse_batch_file(path).await
+        BatchProcessor::parse_batch_file(path)
+            .await
+            .map(|file| (file, crate::batch::Guards::new()))
     }
 }
 
