@@ -6,7 +6,10 @@ pub(crate) use guard::Guards;
 mod header_provenance;
 pub mod interpolation;
 pub(crate) mod preflight;
+mod projection;
 mod strict;
+use projection::Captured;
+pub(crate) use projection::Projection;
 
 use crate::cache::models::CachedSpec;
 use crate::config::models::GlobalConfig;
@@ -218,6 +221,7 @@ struct BatchRequestPolicy {
 /// Batch processor for executing multiple API operations
 pub struct BatchProcessor {
     pub(crate) guards: Guards,
+    pub(crate) projection: Projection,
     summary_only: bool,
     collections: Arc<std::collections::HashMap<String, String>>,
     receipts: Vec<strict::Receipt>,
@@ -263,6 +267,7 @@ impl BatchProcessor {
             config,
             receipts: Vec::new(),
             guards: Guards::new(),
+            projection: Projection::default(),
             summary_only: false,
             collections: Arc::default(),
             http_clients: crate::engine::executor::HttpClientPool::default(),
@@ -293,16 +298,12 @@ impl BatchProcessor {
             .await
             .map_err(|e| Error::io_error(format!("Failed to read batch file: {e}")))?;
 
-        Self::parse_content(path, &content)
-    }
-
-    fn parse_content(path: &Path, content: &str) -> Result<BatchFile, Error> {
         // Try to parse as JSON first, then YAML
-        if let Ok(batch_file) = serde_json::from_str::<BatchFile>(content) {
+        if let Ok(batch_file) = serde_json::from_str::<BatchFile>(&content) {
             return Ok(batch_file);
         }
 
-        if let Ok(batch_file) = serde_yaml::from_str::<BatchFile>(content) {
+        if let Ok(batch_file) = serde_yaml::from_str::<BatchFile>(&content) {
             return Ok(batch_file);
         }
 
@@ -426,7 +427,7 @@ impl BatchProcessor {
             crate::stdoutln!("Starting dependent batch execution: {total_operations} operations");
         }
 
-        let mut store = interpolation::VariableStore::default();
+        let mut store = Captured::default();
         let mut results: Vec<Option<BatchOperationResult>> =
             (0..total_operations).map(|_| None).collect();
 
@@ -486,6 +487,7 @@ impl BatchProcessor {
         let success_count = final_results.iter().filter(|r| r.success).count();
         let failure_count = final_results.len() - success_count;
 
+        self.projection.finish(store.values, failure_count, dry_run);
         if self.config.show_progress {
             // ast-grep-ignore: no-println
             crate::stdoutln!(
@@ -534,19 +536,19 @@ impl BatchProcessor {
         spec: &CachedSpec,
         operations: &[BatchOperation],
         group: &[usize],
-        store: &interpolation::VariableStore,
+        store: &Captured,
         global_config: Option<&GlobalConfig>,
         base_url: Option<&str>,
         dry_run: bool,
         policy: &BatchRequestPolicy,
         http_clients: &crate::engine::executor::HttpClientPool,
-    ) -> Vec<(BatchOperationResult, interpolation::VariableStore)> {
+    ) -> Vec<(BatchOperationResult, Captured)> {
         let run = |idx: usize| async move {
-            let mut captures = interpolation::VariableStore::default();
+            let mut captures = Captured::default();
             let result = self
                 .record_operation(
                     idx,
-                    Self::run_dependent_operation(
+                    self.run_dependent_operation(
                         spec,
                         &operations[idx],
                         store,
@@ -578,10 +580,11 @@ impl BatchProcessor {
     /// operation failures, not propagated).
     #[allow(clippy::too_many_arguments)]
     async fn run_dependent_operation(
+        &self,
         spec: &CachedSpec,
         operation: &BatchOperation,
-        store: &interpolation::VariableStore,
-        captures: &mut interpolation::VariableStore,
+        store: &Captured,
+        captures: &mut Captured,
         global_config: Option<&GlobalConfig>,
         base_url: Option<&str>,
         dry_run: bool,
@@ -594,7 +597,11 @@ impl BatchProcessor {
             .as_deref()
             .unwrap_or(crate::constants::DEFAULT_OPERATION_NAME);
 
-        let exec_op = match Self::interpolate_batch_operation(operation, store, op_id) {
+        let exec_op = match Self::interpolate_batch_operation(operation, &store.text, op_id)
+            .and_then(|mut op| {
+                self.projection.render(op_id, &mut op, &store.values)?;
+                Ok(op)
+            }) {
             Ok(operation) => operation,
             Err(e) => {
                 return Self::failed_batch_operation_result(
@@ -612,7 +619,7 @@ impl BatchProcessor {
             DependentInvocation {
                 operation: &exec_op,
                 authored: operation,
-                store,
+                store: &store.text,
             },
             global_config,
             base_url,
@@ -638,7 +645,7 @@ impl BatchProcessor {
         };
 
         let duration = operation_start.elapsed();
-        Self::finalize_dependent_operation_result(
+        self.finalize_dependent_operation_result(
             operation,
             captures,
             exec_op,
@@ -676,16 +683,27 @@ impl BatchProcessor {
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn finalize_dependent_operation_result(
+        &self,
         operation: &BatchOperation,
-        store: &mut interpolation::VariableStore,
+        store: &mut Captured,
         exec_op: BatchOperation,
         response: String,
         duration: std::time::Duration,
         op_id: &str,
         show_progress: bool,
     ) -> BatchOperationResult {
-        if capture::extract_captures(operation, &response, store).is_ok() {
+        let captured =
+            capture::extract_selected(operation, &response, &mut store.text, |name, json| {
+                if self.projection.needed.contains(name) {
+                    let value = serde_json::from_str(json)
+                        .map_err(|_| Error::validation_error("Invalid capture"))?;
+                    store.values.insert(name.to_owned(), value);
+                }
+                Ok(())
+            });
+        if captured.is_ok() {
             Self::log_progress(show_progress, || format!("Operation '{op_id}' completed"));
             Self::successful_batch_operation_result(exec_op, response, duration)
         } else {

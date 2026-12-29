@@ -1,6 +1,7 @@
 //! Strict CLI files must fail before dispatch. Keep the public SDK parser permissive.
-use super::{guard, BatchFile, BatchOperation, BatchProcessor};
+use super::{guard, BatchFile, BatchOperation, BatchProcessor, Projection};
 use crate::error::Error;
+use serde::Deserialize;
 use serde_yaml::Value;
 use std::path::Path;
 
@@ -18,6 +19,7 @@ const FIELDS: &[&str] = &[
     "capture_append",
     "depends_on",
     "body_file",
+    "body",
 ];
 
 fn check_fields(value: &Value, allowed: &[&str], location: &str) -> Result<(), Error> {
@@ -55,12 +57,12 @@ fn check_metadata(metadata: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-fn parse(content: &str) -> Result<(BatchFile, guard::Guards), Error> {
+fn parse(content: &str) -> Result<(BatchFile, guard::Guards, Projection), Error> {
     // Mapping rejects duplicate keys in both formats, including repeated dependencies.
     let mut doc: Value = serde_json::from_str(content)
         .or_else(|_| serde_yaml::from_str(content))
         .map_err(|_| Error::validation_error("Invalid strict batch or duplicate field"))?;
-    check_fields(&doc, &["operations", "metadata"], "batch")?;
+    check_fields(&doc, &["operations", "metadata", "outputs"], "batch")?;
     check_metadata(&doc["metadata"])?;
     let mut guards = guard::Guards::new();
     let entries = doc
@@ -71,9 +73,26 @@ fn parse(content: &str) -> Result<(BatchFile, guard::Guards), Error> {
         check_fields(entry, FIELDS, &format!("operations[{index}]"))?;
         guard::extract(entry, index, &mut guards)?;
     }
-    serde_yaml::from_value(doc)
-        .map(|file| (file, guards))
-        .map_err(|_| Error::validation_error("Invalid strict batch field type or missing args"))
+    let mut file = BatchFile::deserialize(&doc)
+        .map_err(|_| Error::validation_error("Invalid strict batch field type or missing args"))?;
+    let projection = Projection::from_document(&doc, &mut file)?;
+    Ok((file, guards, projection))
+}
+
+fn legacy(content: &str) -> Result<BatchFile, Error> {
+    let invalid = || Error::validation_error("Failed to parse batch file as JSON or YAML");
+    let doc: Value = serde_json::from_str(content)
+        .or_else(|_| serde_yaml::from_str(content))
+        .map_err(|_| invalid())?;
+    let body = doc["operations"]
+        .as_sequence()
+        .is_some_and(|operations| operations.iter().any(|op| op.get("body").is_some()));
+    if body || doc.get("outputs").is_some() {
+        return Err(Error::validation_error(
+            "Use --batch-strict for body and outputs",
+        ));
+    }
+    serde_yaml::from_value(doc).map_err(|_| invalid())
 }
 
 fn competing_input(op: &BatchOperation) -> bool {
@@ -105,7 +124,10 @@ fn read_stdin() -> Result<String, Error> {
     Ok(text)
 }
 
-pub async fn load(path: &Path, strict: bool) -> Result<(BatchFile, guard::Guards), Error> {
+pub async fn load(
+    path: &Path,
+    strict: bool,
+) -> Result<(BatchFile, guard::Guards, Projection), Error> {
     let piped = path == Path::new("-");
     let content = if piped {
         read_stdin()?
@@ -117,10 +139,8 @@ pub async fn load(path: &Path, strict: bool) -> Result<(BatchFile, guard::Guards
     let plan = if strict {
         parse(&content)?
     } else {
-        (
-            BatchProcessor::parse_content(path, &content)?,
-            guard::Guards::new(),
-        )
+        let file = legacy(&content)?;
+        (file, guard::Guards::new(), Projection::default())
     };
     if piped && plan.0.operations.iter().any(competing_input) {
         return Err(Error::validation_error("With --batch-file - use inline bodies or fixed body file paths. Stdin is already consumed"));

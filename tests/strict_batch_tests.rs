@@ -20,7 +20,7 @@ fn run_plan(url: &str, plan: &str, flags: &[&str], stdin: bool) -> Output {
             .env("APERTURE_CONFIG_DIR", dir.path().join("config"));
         cmd
     };
-    let op = json!({"tags":["items"],"operationId":"create","responses":{"201":{"description":"Created"}}});
+    let op = json!({"tags":["items"],"operationId":"create","requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},"responses":{"201":{"description":"Created"}}});
     let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":url}],"paths":{"/items":{"post":op,"get":{"tags":["items"],"operationId":"inspect","responses":{"200":{"description":"OK"}}}}}});
     std::fs::write(dir.path().join("api.json"), spec.to_string()).unwrap();
     assert!(cli()
@@ -441,4 +441,67 @@ async fn stdin_accepts_both_formats_and_rejects_competing_consumers() {
         }
     }
     assert_eq!(server.received_requests().await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn typed_values_round_trip_and_outputs_are_explicit() {
+    let server = MockServer::start().await;
+    let item = json!({"id":7,"name":"quoted \"name\"\n{{id}}","active":true,"nested":[{"n":1}]});
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(item.clone()))
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"ok":true})))
+        .mount(&server)
+        .await;
+    let mut plan = json!({"operations":[
+        {"id":"a","args":["items","inspect"],"capture":{"item":".","id":".id","name":".name","flag":".active"},"capture_append":{"ids":".id"}},
+        {"id":"b","args":["items","inspect"],"capture_append":{"ids":".id"}},
+        {"id":"c","args":["items","create"],"body":{"list":"{{ids}}","item":"{{item}}","nested":["{{name}}","{{flag}}","{{id}}"]}}
+    ],"outputs":["ids","flag"]});
+    for with_outputs in [true, false] {
+        if !with_outputs {
+            plan.as_object_mut().unwrap().remove("outputs");
+        }
+        let out = run_plan(&server.uri(), &plan.to_string(), &["--batch-strict"], true);
+        assert!(out.status.success(), "{out:?}");
+        let summary = serde_json::from_slice::<Value>(&out.stdout).unwrap();
+        assert_eq!(
+            summary.get("outputs"),
+            with_outputs.then_some(&json!({"ids":[7,7],"flag":true}))
+        );
+        assert!(!String::from_utf8_lossy(&out.stdout).contains("quoted"));
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(
+            requests.last().unwrap().body_json::<Value>().unwrap(),
+            json!({"list":[7,7],"item":item,"nested":[item["name"],true,7]})
+        );
+    }
+}
+
+#[tokio::test]
+async fn invalid_projections_and_bodies_cannot_start_a_plan() {
+    let server = MockServer::start().await;
+    for invalid in [
+        json!({"outputs":["missing"]}),
+        json!({"outputs":["x","x"]}),
+        json!({"outputs":"x"}),
+        json!({"outputs":[]}),
+        json!({"operations":[{"id":"a","args":["items","create"],"body":{"id":"{{x}}"}}]}),
+        json!({"operations":[{"id":"a","args":["items","create","--body","{}"],"body":{}}]}),
+        json!({"operations":[{"id":"a","args":["items","create"],"body_file":"body.json","body":{}}]}),
+    ] {
+        let mut plan =
+            json!({"operations":[{"id":"a","args":["items","create"],"capture":{"x":".id"}}]});
+        plan.as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        for flags in [&[][..], &["--batch-strict"]] {
+            assert!(!run_plan(&server.uri(), &plan.to_string(), flags, true)
+                .status
+                .success());
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

@@ -695,7 +695,7 @@ pub async fn execute_batch_operations(
 ) -> Result<(), Error> {
     let global_config =
         crate::cli::translate::resolve_execution_defaults(execution, global_config.cloned());
-    let (mut batch_file, guards) = load_batch(batch_file_path, execution).await?;
+    let (mut batch_file, guards, projection) = load_batch(batch_file_path, execution).await?;
     // Explicit operation policy wins over invocation flags, then persisted
     // defaults. Never opt a whole batch into forced non-idempotent retries.
     for operation in &mut batch_file.operations {
@@ -720,7 +720,9 @@ pub async fn execute_batch_operations(
     let mut processor = BatchProcessor::new_with_proxy_override(batch_config, proxy_override)
         .with_no_validate_parameters(execution.no_validate_parameters)
         .summary_only(cli.json_errors);
+    projection.check_mode(cli.json_errors)?;
     processor.guards = guards;
+    processor.projection = projection;
     configure_batch(&mut processor, &batch_file, execution)?;
     let result = processor
         .execute_batch(
@@ -737,7 +739,7 @@ pub async fn execute_batch_operations(
     processor.check_coverage(&result)?;
     let output = Output::new(cli.quiet, cli.json_errors);
     if cli.json_errors {
-        render_batch_json_summary(&result, execution, &processor)?;
+        render_batch_json_summary(&result, execution, &mut processor)?;
         return Ok(());
     }
 
@@ -747,7 +749,14 @@ pub async fn execute_batch_operations(
 async fn load_batch(
     path: &str,
     execution: &ExecutionFlags,
-) -> Result<(crate::batch::BatchFile, crate::batch::Guards), Error> {
+) -> Result<
+    (
+        crate::batch::BatchFile,
+        crate::batch::Guards,
+        crate::batch::Projection,
+    ),
+    Error,
+> {
     crate::batch::preflight::load(
         std::path::Path::new(path),
         execution.batch_strict || !execution.batch_collect.is_empty(),
@@ -784,7 +793,7 @@ pub fn is_reported_failure(error: &Error) -> bool {
 fn render_batch_json_summary(
     result: &crate::batch::BatchResult,
     execution: &ExecutionFlags,
-    processor: &BatchProcessor,
+    processor: &mut BatchProcessor,
 ) -> Result<(), Error> {
     let operations = result
         .results
@@ -801,7 +810,7 @@ fn render_batch_json_summary(
             row
         })
         .collect::<Vec<_>>();
-    let summary = serde_json::json!({
+    let mut summary = serde_json::json!({
         "batch_execution_summary": {
             "total_operations": result.results.len(),
             "successful_operations": result.success_count,
@@ -810,6 +819,9 @@ fn render_batch_json_summary(
             "operations": operations
         }
     });
+    if let Some(outputs) = processor.projection.result.take() {
+        summary["outputs"] = outputs;
+    }
     let json_output = match &execution.jq {
         Some(jq_filter) => {
             let summary_json = serde_json::to_string(&summary)

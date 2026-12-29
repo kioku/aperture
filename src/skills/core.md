@@ -169,11 +169,15 @@ Use batch files for independent calls or ordered API workflows. Inspect the live
 For inline work, send compact JSON on stdin. The same document works from a file. Use a quoted shell literal for fixed examples and a JSON serializer for dynamic data.
 
 ```bash
-printf '%s' '{"operations":[{"id":"read","args":["items","list-items"]}]}' |
+printf '%s' '{"operations":[{"id":"read","args":["items","list-items"],"capture":{"first":".items[0].id"}}],"outputs":["first"]}' |
   aperture --json-errors api --batch-file - --batch-strict --retry 0 myapi
 ```
 
 Check `aperture api --describe-json --jq .batch myapi` for the installed filter support. Use simple paths like `.items[0].id` across builds. Strict batches validate filter syntax before dispatch. Missing response fields can still fail after a successful write. With stdin batches, use inline bodies or fixed file paths.
+
+In strict JSON summaries, `outputs` selects capture names to return on success. Omit it to keep values private. Select only fields safe to print. Use `--jq .outputs` for compact results when you can handle failure separately. Keep the unfiltered summary for writes so you can reconcile dispatch and status.
+
+Use `"body":{"id":"{{first}}"}` in a later strict operation to insert a whole JSON value safely. Numbers, booleans, objects and appended lists retain their types. Keep placeholders out of keys and partial strings. Existing `args` interpolation is textual. Avoid splicing untrusted text into JSON strings.
 
 An independent JSON batch for the hypothetical API is:
 
