@@ -26,6 +26,7 @@ pub struct ApiCapabilityManifest {
     /// Security schemes available for this API
     pub security_schemes: HashMap<String, SecuritySchemeInfo>,
     /// Batch processing capabilities
+    #[serde(serialize_with = "serialize_batch")]
     pub batch: BatchCapabilityInfo,
 }
 
@@ -160,13 +161,13 @@ fn batch_operation_fields() -> Vec<BatchFieldInfo> {
             name: "capture".into(),
             field_type: "map<string, string>".into(),
             required: false,
-            description: "Extract scalar values from the response via JQ queries. Maps variable_name → jq_query (e.g. {\"user_id\": \".id\"}). Captured values are available as {{variable_name}} in subsequent operations.".into(),
+            description: "Extract scalar values from the response via the supported filters. Maps variable_name → jq_query (e.g. {\"user_id\": \".id\"}). Captured values are available as {{variable_name}} in subsequent operations.".into(),
         },
         BatchFieldInfo {
             name: "capture_append".into(),
             field_type: "map<string, string>".into(),
             required: false,
-            description: "Append extracted values to a named list via JQ queries. Multiple operations can append to the same list. The list interpolates as a JSON array literal (e.g. [\"a\",\"b\"]).".into(),
+            description: "Append extracted values to a named list via the supported filters. Multiple operations can append to the same list. The list interpolates as a JSON array literal (e.g. [\"a\",\"b\"]).".into(),
         },
         BatchFieldInfo {
             name: "depends_on".into(),
@@ -211,6 +212,28 @@ fn batch_operation_fields() -> Vec<BatchFieldInfo> {
             description: "Read the request body from this file path instead of embedding JSON in args. Equivalent to --body-file in args; avoids quoting issues with large or complex JSON payloads. Mutually exclusive with --body or --body-file entries in args.".into(),
         },
     ]
+}
+
+// Keep SDK struct literals compatible while exposing build-specific CLI capabilities.
+fn serialize_batch<S: serde::Serializer>(
+    batch: &BatchCapabilityInfo,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeStruct;
+    let mut info = serializer.serialize_struct("BatchCapabilityInfo", 5)?;
+    info.serialize_field("file_formats", &batch.file_formats)?;
+    info.serialize_field("stdin", "--batch-file -")?;
+    info.serialize_field(
+        "filters",
+        if cfg!(feature = "jq") {
+            "jq (jaq)"
+        } else {
+            "basic: .field, .nested.field, .items[0].id, .[], .[].field"
+        },
+    )?;
+    info.serialize_field("operation_schema", &batch.operation_schema)?;
+    info.serialize_field("dependent_workflows", &batch.dependent_workflows)?;
+    info.end()
 }
 
 /// Builds the static `BatchCapabilityInfo` included in every capability manifest.

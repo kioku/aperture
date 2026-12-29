@@ -748,14 +748,11 @@ async fn load_batch(
     path: &str,
     execution: &ExecutionFlags,
 ) -> Result<(crate::batch::BatchFile, crate::batch::Guards), Error> {
-    let path = std::path::Path::new(path);
-    if execution.batch_strict || !execution.batch_collect.is_empty() {
-        crate::batch::preflight::load(path).await
-    } else {
-        BatchProcessor::parse_batch_file(path)
-            .await
-            .map(|file| (file, crate::batch::Guards::new()))
-    }
+    crate::batch::preflight::load(
+        std::path::Path::new(path),
+        execution.batch_strict || !execution.batch_collect.is_empty(),
+    )
+    .await
 }
 
 fn configure_batch(
@@ -768,6 +765,7 @@ fn configure_batch(
     }
     if execution.batch_strict || !execution.batch_collect.is_empty() {
         processor.require_ids(batch)?;
+        crate::batch::preflight::check_filters(batch, execution.jq.as_deref())?;
         processor.configure_collection(batch, &execution.batch_collect)?;
     }
     Ok(())

@@ -76,11 +76,78 @@ fn parse(content: &str) -> Result<(BatchFile, guard::Guards), Error> {
         .map_err(|_| Error::validation_error("Invalid strict batch field type or missing args"))
 }
 
-pub async fn load(path: &Path) -> Result<(BatchFile, guard::Guards), Error> {
-    let content = tokio::fs::read_to_string(path)
-        .await
-        .map_err(|_| Error::io_error("Unable to read strict batch file"))?;
-    parse(&content)
+fn competing_input(op: &BatchOperation) -> bool {
+    let conflicts = |path: &str| path == "-" || path.contains("{{");
+    op.body_file.as_deref().is_some_and(conflicts)
+        || op
+            .args
+            .windows(2)
+            .any(|pair| pair[0] == "--body-file" && conflicts(&pair[1]))
+        || op
+            .args
+            .iter()
+            .any(|arg| arg.strip_prefix("--body-file=").is_some_and(conflicts))
+}
+
+fn read_stdin() -> Result<String, Error> {
+    use std::io::{IsTerminal, Read};
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err(Error::validation_error(
+            "Pipe JSON or YAML to --batch-file -",
+        ));
+    }
+    let mut text = String::new();
+    stdin
+        .lock()
+        .read_to_string(&mut text)
+        .map_err(|_| Error::io_error("Unable to read batch from stdin"))?;
+    Ok(text)
+}
+
+pub async fn load(path: &Path, strict: bool) -> Result<(BatchFile, guard::Guards), Error> {
+    let piped = path == Path::new("-");
+    let content = if piped {
+        read_stdin()?
+    } else {
+        tokio::fs::read_to_string(path)
+            .await
+            .map_err(|_| Error::io_error("Unable to read batch file"))?
+    };
+    let plan = if strict {
+        parse(&content)?
+    } else {
+        (
+            BatchProcessor::parse_content(path, &content)?,
+            guard::Guards::new(),
+        )
+    };
+    if piped && plan.0.operations.iter().any(competing_input) {
+        return Err(Error::validation_error("With --batch-file - use inline bodies or fixed body file paths. Stdin is already consumed"));
+    }
+    Ok(plan)
+}
+
+pub fn check_filters(batch: &BatchFile, summary: Option<&str>) -> Result<(), Error> {
+    let mut seen = std::collections::HashSet::new();
+    let mut valid =
+        |filter| !seen.insert(filter) || crate::engine::executor::valid_batch_filter(filter);
+    if summary.is_some_and(|filter| !valid(filter)) {
+        return Err(Error::validation_error(
+            "Invalid or unsupported batch summary filter. Check --describe-json --jq .batch",
+        ));
+    }
+    for (index, op) in batch.operations.iter().enumerate() {
+        let filters = op
+            .capture
+            .iter()
+            .chain(&op.capture_append)
+            .flat_map(|map| map.values());
+        if filters.into_iter().any(|filter| !valid(filter.as_str())) {
+            return Err(Error::validation_error(format!("Invalid or unsupported capture filter at operations[{index}]. Check --describe-json --jq .batch")));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn validate(operations: &[BatchOperation]) -> Result<(), Error> {

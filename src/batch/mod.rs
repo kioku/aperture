@@ -293,12 +293,16 @@ impl BatchProcessor {
             .await
             .map_err(|e| Error::io_error(format!("Failed to read batch file: {e}")))?;
 
+        Self::parse_content(path, &content)
+    }
+
+    fn parse_content(path: &Path, content: &str) -> Result<BatchFile, Error> {
         // Try to parse as JSON first, then YAML
-        if let Ok(batch_file) = serde_json::from_str::<BatchFile>(&content) {
+        if let Ok(batch_file) = serde_json::from_str::<BatchFile>(content) {
             return Ok(batch_file);
         }
 
-        if let Ok(batch_file) = serde_yaml::from_str::<BatchFile>(&content) {
+        if let Ok(batch_file) = serde_yaml::from_str::<BatchFile>(content) {
             return Ok(batch_file);
         }
 
