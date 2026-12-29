@@ -34,6 +34,14 @@ fn builder_value(key: &str) -> Option<String> {
 }
 
 fn main() {
+    // Owned clap names enlarge the nested derive-generated command builders.
+    // Give the unoptimized executable the same stack reserve as a Rust thread.
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+        && std::env::var("OPT_LEVEL").as_deref() == Ok("0")
+    {
+        println!("cargo:rustc-link-arg-bin=aperture=/STACK:2097152");
+    }
+
     // Watch source changes and external worktree refs/index. Paths are Cargo
     // invalidation inputs only; none are embedded in the executable metadata.
     println!("cargo:rerun-if-changed=.");
