@@ -133,3 +133,32 @@ async fn independent_results_keep_their_own_transport_state() {
     assert_eq!(r[1]["outcome"], "failed");
     assert_eq!(r[1]["attempts"], 0);
 }
+
+#[tokio::test]
+async fn strict_preflight_checks_the_entire_plan_before_dispatch() {
+    let server = MockServer::start().await;
+    for invalid in [
+        json!({"when":"sensitive"}),
+        json!({"headers":{"X-Test":"{{sensitive}}"}}),
+        json!({"body_file":"{{sensitive}}"}),
+        json!({"args":["items","create","--body","{{sensitive}}"]}),
+        json!({"capture":{"sensitive":".id"},"body_file":"{{sensitive}}"}),
+        json!({"depends_on":["sensitive"]}),
+        json!({"depends_on":["b"]}),
+    ] {
+        let mut second = json!({"id":"b","args":["items","create"]});
+        second
+            .as_object_mut()
+            .unwrap()
+            .extend(invalid.as_object().unwrap().clone());
+        let plan = json!([{"id":"a","args":["items","create"]}, second]);
+        for flags in [&["--batch-strict"][..], &["--batch-strict", "--dry-run"]] {
+            let out = run(&server.uri(), &plan, flags);
+            assert!(!out.status.success());
+            let diagnostic = String::from_utf8([out.stdout, out.stderr].concat()).unwrap();
+            assert!(diagnostic.contains("Validation"), "{diagnostic}");
+            assert!(!diagnostic.contains("sensitive"));
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

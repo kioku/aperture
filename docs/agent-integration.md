@@ -356,6 +356,9 @@ aperture api my-api --batch-file operations.json --json-errors
 
 Use `--batch-strict --json-errors` with `--batch-file` for machine-checked completion.
 Strict mode requires a nonempty batch with unique, nonblank IDs before any request.
+It rejects unknown fields, unresolved capture references (including headers and
+body file paths), missing dependencies and cycles before dispatch. Command and
+response validation still happen at execution time. Earlier writes are never rolled back.
 It checks result IDs against the input in order. Failed or skipped operations still
 exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
 
