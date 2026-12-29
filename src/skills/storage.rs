@@ -294,7 +294,7 @@ pub(super) fn hash(files: &BTreeMap<PathBuf, Vec<u8>>) -> String {
         digest.update((bytes.len() as u64).to_le_bytes());
         digest.update(bytes);
     }
-    format!("{:x}", digest.finalize())
+    crate::cache::fingerprint::finish_sha256(digest)
 }
 pub(super) fn uninstall(root: &Path, name: &str) -> Result<(), Error> {
     metadata::user_name(name)?;

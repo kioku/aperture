@@ -208,7 +208,7 @@ fn transport_key(
             digest.update(format!("{:?}", std::env::var(name).ok()));
         }
     }
-    format!("{:x}", digest.finalize())
+    crate::cache::fingerprint::finish_sha256(digest)
 }
 
 fn ensure_tls_provider() {
@@ -1285,7 +1285,7 @@ async fn store_in_cache(
         body_hash: body.map(|b| {
             let mut hasher = Sha256::new();
             hasher.update(b.as_bytes());
-            format!("{:x}", hasher.finalize())
+            crate::cache::fingerprint::finish_sha256(hasher)
         }),
     };
 
