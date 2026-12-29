@@ -49,6 +49,10 @@
 
           buildFeatures = features;
 
+          # The Nix Cargo hook leaves stripping to the platform fixup phase.
+          stripAllList = [ "bin" ];
+          stripAllFlags = if pkgs.stdenv.hostPlatform.isDarwin then [ "-x" ] else [ "--strip-unneeded" ];
+
           # Preserve identity after cleanSource removes Git metadata.
           APERTURE_BUILD_REVISION = self.rev or (if self ? dirtyRev then pkgs.lib.removeSuffix "-dirty" self.dirtyRev else "unknown");
           APERTURE_BUILD_SOURCE_STATE =

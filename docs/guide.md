@@ -8,11 +8,17 @@ This guide covers day-to-day usage of Aperture for interacting with APIs.
 
 ```bash
 # From a local file
-aperture config add my-api ./openapi.yaml
+aperture config api add my-api ./openapi.yaml
 
 # From a URL
-aperture config add my-api https://api.example.com/openapi.yaml
+aperture config api add my-api https://api.example.com/openapi.yaml
 ```
+
+OpenAPI 3.1 requires a build with the `openapi31` feature. Import converts simple
+type pairs such as `["string", "null"]` to a nullable string in either order.
+An optional property can be omitted. A required nullable property must still be
+present. Inspect `--describe-json` after import. A dry run checks request
+construction and does not enforce the complete JSON Schema.
 
 ### 2. Explore Available Commands
 

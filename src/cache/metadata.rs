@@ -109,7 +109,7 @@ impl<'a, F: FileSystem> CacheMetadataManager<'a, F> {
         let mut metadata = self.load_metadata(&cache_dir)?;
 
         let spec_metadata = SpecMetadata {
-            updated_at: chrono::Utc::now().to_rfc3339(),
+            updated_at: jiff::Timestamp::now().to_string(),
             file_size,
             content_hash,
             mtime_secs,

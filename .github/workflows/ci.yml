@@ -35,10 +35,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-unit-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-downloads-unit-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-unit-
+            ${{ runner.os }}-cargo-downloads-unit-
 
       - name: Run unit tests
         run: cargo test --lib --no-default-features --verbose
@@ -61,18 +60,15 @@ jobs:
           components: rustfmt, clippy
 
       - name: Cache cargo registry
-        id: cache
         uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            ~/.cargo/bin/cargo-nextest
-            target
-          key: ${{ runner.os }}-cargo-nextest-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-downloads-nextest-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-nextest-
+            ${{ runner.os }}-cargo-downloads-nextest-
 
       - name: Check formatting
         run: cargo fmt --check
@@ -84,16 +80,10 @@ jobs:
         run: cargo build --verbose
 
       - name: Install cargo-nextest
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: cargo install cargo-nextest --locked --force
-
-      - name: Ensure cargo-nextest is available
-        shell: bash
-        run: |
-          if ! command -v cargo-nextest &> /dev/null; then
-            echo "cargo-nextest not found, installing..."
-            cargo install cargo-nextest --locked --force
-          fi
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
+        with:
+          tool: cargo-nextest@0.9.154
+          fallback: none
 
       - name: Run integration tests
         run: cargo nextest run --profile ci --features integration --verbose
@@ -117,10 +107,9 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-all-features-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-downloads-all-features-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-all-features-
+            ${{ runner.os }}-cargo-downloads-all-features-
 
       - name: Run clippy with all features
         run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -157,13 +146,15 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-cargo-cov-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-downloads-cov-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-cov-
+            ${{ runner.os }}-cargo-downloads-cov-
 
       - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov
+        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
+        with:
+          tool: cargo-llvm-cov@0.9.4
+          fallback: none
 
       - name: Generate coverage report
         run: cargo llvm-cov --features integration --workspace --lcov --output-path target/coverage.lcov
