@@ -109,8 +109,7 @@ impl CacheKey {
             hash_component(&mut hasher, body_content);
         }
 
-        let hash = hasher.finalize();
-        let request_hash = format!("{hash:x}");
+        let request_hash = crate::cache::fingerprint::finish_sha256(hasher);
 
         Ok(Self {
             api_name: api_name.to_string(),
