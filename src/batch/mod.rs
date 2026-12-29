@@ -3,6 +3,7 @@ mod collect;
 pub mod graph;
 mod header_provenance;
 pub mod interpolation;
+pub(crate) mod preflight;
 mod strict;
 
 use crate::cache::models::CachedSpec;
@@ -349,6 +350,9 @@ impl BatchProcessor {
             no_validate_parameters: self.no_validate_parameters,
         };
         apply_batch_header_defaults(&mut batch_file);
+        if !self.receipts.is_empty() {
+            preflight::validate(&batch_file.operations)?;
+        }
         if graph::has_dependencies(&batch_file.operations) {
             self.execute_dependent_batch(
                 spec,
@@ -397,7 +401,13 @@ impl BatchProcessor {
         let operations = batch_file.operations;
         let total_operations = operations.len();
 
-        let execution_order = graph::resolve_execution_order(&operations)?;
+        let execution_order = graph::resolve_execution_order(&operations).map_err(|error| {
+            if self.receipts.is_empty() {
+                error
+            } else {
+                Error::validation_error("Invalid batch dependencies. Check missing IDs and cycles")
+            }
+        })?;
 
         if self.config.show_progress {
             // ast-grep-ignore: no-println
