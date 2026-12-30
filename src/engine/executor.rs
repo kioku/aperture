@@ -726,7 +726,14 @@ async fn read_response_bounded(
     {
         return Err(crate::response_limit::exceeded(limit));
     }
-    let mut bytes = Vec::new();
+    // Start larger responses on a regular growth boundary. Cap the hint so
+    // an advertised length cannot reserve a full response before it arrives.
+    let initial = response
+        .content_length()
+        .and_then(|length| usize::try_from(length).ok())
+        .unwrap_or_default()
+        .min(64 * 1024);
+    let mut bytes = Vec::with_capacity(initial);
     while let Some(chunk) = response
         .chunk()
         .await

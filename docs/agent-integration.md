@@ -416,6 +416,21 @@ marks the dependent operation `guard_failed` and `not_sent`, then stops the batc
 Dry runs check the file but cannot verify response values. Older parsers reject
 the object form. A readiness check cannot prevent changes between requests.
 
+### Read each captured identifier
+
+Use a strict GET for each member of a captured array. The source name creates a dependency. Specify the exact parameter name from the schema and omit its flag from `args`.
+
+```json
+{"operations":[
+  {"id":"list","args":["items","list"],"capture":{"ids":".items | map(.id)"}},
+  {"id":"details","args":["items","get"],"foreach":{"from":"ids","param":"id"},"capture":{"names":".items | map(.name)"}}
+],"outputs":["names"]}
+```
+
+The fixed GET runs serially with one string or numeric path or query parameter. Use simple identifiers of up to 1024 bytes. Empty identifiers, dot segments, control characters, slashes, percent signs, query and fragment delimiters are rejected. The limits are 50 inputs, 30 seconds and 8 MiB of response bodies in total. The configured response limit still applies. No caching, redirects, automatic retries, request bodies, waiting or pagination. Each GET counts toward rate limits.
+
+The result contains `.items` and `.count` in input order with duplicates preserved. An empty array succeeds without a request. A failed or invalid response stops the group without publishing partial data. Explicitly depend on the group before a write. Guard against an empty result if writing requires at least one record.
+
 ### Wait for a GET response
 
 A strict GET can wait for a JSON Pointer to match a literal scalar. For example, after a write captures `job`, a dependent read can use the following operation.

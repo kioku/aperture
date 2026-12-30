@@ -1,5 +1,6 @@
 pub mod capture;
 mod collect;
+mod each;
 pub mod graph;
 mod guard;
 pub(crate) use guard::Guards;
@@ -1109,6 +1110,7 @@ impl BatchProcessor {
         let summary = request_policy.summary_only
             && matches!(output_format, crate::cli::OutputFormat::Json)
             && jq_filter.is_none();
+        let aggregates = !request_policy.collections.is_empty() || !request_policy.reads.is_empty();
         let result = Self::execute_batch_call(
             spec,
             operation,
@@ -1120,14 +1122,16 @@ impl BatchProcessor {
             provenance,
         )
         .await?;
-        // Preserve duplicate-key validation without building a pretty-printed
-        // body that the summary would immediately discard.
+        // The transport and cache check decoded keys before returning success.
+        // Recheck synthesized results, which may add nesting around response data.
         let result = match result {
             crate::invocation::ExecutionResult::Success { body, .. }
             | crate::invocation::ExecutionResult::Cached { body, .. }
                 if summary =>
             {
-                crate::response_json::parse_optional(&body)?;
+                if aggregates {
+                    crate::response_json::parse_optional(&body)?;
+                }
                 return Ok(body);
             }
             other => other,

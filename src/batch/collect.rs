@@ -112,12 +112,18 @@ impl Inventory {
     }
 
     fn finish(self) -> ExecutionResult {
-        ExecutionResult::Success {
-            body: json!({"count":self.items.len(),"items":self.items}).to_string(),
-            status: 200,
-            headers: HashMap::new(),
-            diagnostics_sensitive: true,
-        }
+        collected(self.items)
+    }
+}
+
+pub(super) fn collected(items: Vec<Value>) -> ExecutionResult {
+    let mut result = json!({"count": items.len()});
+    result["items"] = Value::Array(items);
+    ExecutionResult::Success {
+        body: result.to_string(),
+        status: 200,
+        headers: HashMap::new(),
+        diagnostics_sensitive: true,
     }
 }
 

@@ -21,7 +21,7 @@ fn run_plan(url: &str, plan: &str, flags: &[&str], stdin: bool) -> Output {
         cmd
     };
     let op = json!({"tags":["items"],"operationId":"create","parameters":[{"in":"query","name":"active","schema":{"type":"boolean"}}],"requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},"responses":{"201":{"description":"Created"}}});
-    let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":url}],"paths":{"/items":{"post":op,"get":{"tags":["items"],"operationId":"inspect","responses":{"200":{"description":"OK"}}}}}});
+    let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":url}],"paths":{"/items/{id}":{"get":{"tags":["items"],"operationId":"detail","parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK"}}}},"/items":{"post":op,"get":{"tags":["items"],"operationId":"inspect","responses":{"200":{"description":"OK"}}}}}});
     std::fs::write(dir.path().join("api.json"), spec.to_string()).unwrap();
     assert!(cli()
         .args(["config", "api", "add", "demo", "api.json"])
@@ -763,4 +763,155 @@ async fn wait_never_retries_transport_errors_or_follows_redirects() {
         assert!(!out.status.success());
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
+}
+
+fn each_plan() -> Value {
+    json!({"operations":[
+        {"id":"source","args":["items","inspect"],"capture":{"ids":".ids"}},
+        {"id":"details","args":["items","detail"],"foreach":{"from":"ids","param":"id"},"capture":{"names":".items | map(.name)","count":".count"}},
+        {"id":"write","args":["items","create"],"body":{"names":"{{names}}"}}
+    ],"outputs":["count"]})
+}
+
+async fn each_server(ids: Value) -> MockServer {
+    use wiremock::matchers::{method, path};
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/items"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"ids":ids})))
+        .mount(&server)
+        .await;
+    for id in ["b", "a"] {
+        Mock::given(method("GET"))
+            .and(path(format!("/items/{id}")))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"name":id})))
+            .mount(&server)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    server
+}
+
+#[tokio::test]
+async fn foreach_preserves_order_duplicates_and_empty_inputs() {
+    for ids in [json!(["b", "a", "b"]), json!([])] {
+        let server = each_server(ids.clone()).await;
+        let out = run_plan(
+            &server.uri(),
+            &each_plan().to_string(),
+            &["--batch-strict"],
+            true,
+        );
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let n = ids.as_array().unwrap().len();
+        let data: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(data["outputs"]["count"], n);
+        assert_eq!(rows(&out)[1]["attempts"], n);
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), n + 2);
+        assert_eq!(
+            requests.last().unwrap().body_json::<Value>().unwrap()["names"],
+            ids
+        );
+    }
+}
+
+#[tokio::test]
+async fn foreach_validates_all_values_before_first_detail_and_blocks_partial_results() {
+    for ids in [
+        json!(["a", null]),
+        json!(["a", {}]),
+        json!(["a", ".."]),
+        json!(["a", "a/b"]),
+        json!("[]"),
+        json!(vec!["a"; 51]),
+    ] {
+        let server = each_server(ids).await;
+        let out = run_plan(
+            &server.uri(),
+            &each_plan().to_string(),
+            &["--batch-strict"],
+            false,
+        );
+        assert!(!out.status.success());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+    let server = each_server(json!(["a", "missing", "b"])).await;
+    let out = run_plan(
+        &server.uri(),
+        &each_plan().to_string(),
+        &["--batch-strict"],
+        false,
+    );
+    assert!(!out.status.success());
+    assert_eq!(rows(&out)[1]["outcome"], "incomplete");
+    assert_eq!(rows(&out)[2]["dispatch"], "not_sent");
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn foreach_rejects_bad_targets_before_dispatch() {
+    let server = each_server(json!([1])).await;
+    for (field, val) in [
+        ("args", json!(["items", "create"])),
+        ("args", json!(["items", "detail", "--id", "x"])),
+        ("foreach", json!({"from":"ids","param":"header"})),
+        ("foreach", json!({"from":"missing","param":"id"})),
+        ("foreach", json!({"from":"ids","param":"id","limit":200})),
+        (
+            "wait",
+            json!({"path":"/done","equals":true,"attempts":2,"timeout_ms":500,"interval_ms":50}),
+        ),
+    ] {
+        let mut plan = each_plan();
+        plan["operations"][1][field] = val;
+        let out = run_plan(&server.uri(), &plan.to_string(), &["--batch-strict"], true);
+        assert!(!out.status.success());
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn foreach_stops_at_the_shared_response_limit() {
+    let server = each_server(json!(["a", "a", "a"])).await;
+    let out = run_plan(
+        &server.uri(),
+        &each_plan().to_string(),
+        &["--batch-strict", "--max-response-bytes", "24"],
+        true,
+    );
+    assert!(!out.status.success());
+    assert_eq!(rows(&out)[1]["outcome"], "incomplete");
+    assert_eq!(rows(&out)[2]["dispatch"], "not_sent");
+    // The two compact detail responses consume exactly 24 bytes.
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn independent_summary_rejects_duplicate_decoded_keys_without_a_capture() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"[{"name":"first","\u006eame":"second"}]"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    for flags in [&[][..], &["--batch-strict"][..]] {
+        let out = run(
+            &server.uri(),
+            &json!([{"id":"scan","args":["items","inspect"],"use_cache":true}]),
+            flags,
+        );
+        assert!(!out.status.success());
+        assert_eq!(rows(&out)[0]["success"], false);
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
