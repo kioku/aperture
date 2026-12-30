@@ -304,6 +304,10 @@ select the batch ID and top-level array field explicitly, for example
 `aperture api --batch-file reads.json --batch-collect scan=entries demo`.
 Repeat the flag for other IDs. This implies strict batch IDs.
 
+Run `--show-examples` on a single operation or `--describe-json` on the API
+to inspect it before preparing a batch. Discovery flags in batch operation
+arguments cause the plan to fail before any request.
+
 Before any request, Aperture checks each collection target for a fixed GET,
 cursor metadata and a declared query parameter. Omit the body and initial cursor. Each HTTP 200 page must have the selected array and a cursor
 field containing a nonblank string, unsigned integer or explicit terminal null.

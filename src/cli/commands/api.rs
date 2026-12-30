@@ -644,6 +644,7 @@ pub async fn execute_api_command_with_config(
     }
 
     if let Some(batch_file_path) = &execution.batch_file {
+        crate::batch::preflight::reject_discovery(&args)?;
         return handle_batch_file_command(
             context,
             batch_file_path,

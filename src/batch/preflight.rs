@@ -200,6 +200,28 @@ pub async fn load(
     Ok(plan)
 }
 
+pub fn reject_discovery(args: &[String]) -> Result<(), Error> {
+    if args.iter().any(|arg| {
+        matches!(
+            arg.split('=').next(),
+            Some("--show-examples" | "--describe-json")
+        )
+    }) {
+        return Err(Error::validation_error(
+            "Use --show-examples or --describe-json separately from batch execution",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_execution(batch: &BatchFile) -> Result<(), Error> {
+    check_defaults(batch)?;
+    for op in &batch.operations {
+        reject_discovery(&op.args)?;
+    }
+    Ok(())
+}
+
 pub(super) fn check_defaults(batch: &BatchFile) -> Result<(), Error> {
     let defaults = batch
         .metadata

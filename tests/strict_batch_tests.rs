@@ -1012,3 +1012,20 @@ async fn summary_projection_errors_preserve_only_the_receipt() {
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
     }
 }
+
+#[tokio::test]
+async fn discovery_flags_cannot_start_batch_requests() {
+    let server = MockServer::start().await;
+    for flags in [&[][..], &["--batch-strict"]] {
+        for option in ["--show-examples", "--describe-json"] {
+            let operations = json!([
+                {"id":"first","args":["items","create"]},
+                {"id":"second","args":["items","create",option]}
+            ]);
+            let output = run(&server.uri(), &operations, flags);
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(option));
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
+}

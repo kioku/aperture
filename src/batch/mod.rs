@@ -363,7 +363,7 @@ impl BatchProcessor {
             proxy_override: self.proxy_override.clone(),
             no_validate_parameters: self.no_validate_parameters,
         };
-        preflight::check_defaults(&batch_file)?;
+        preflight::check_execution(&batch_file)?;
         apply_batch_header_defaults(&mut batch_file);
         if !self.receipts.is_empty() {
             preflight::validate(spec, &batch_file.operations)?;
@@ -1074,6 +1074,12 @@ impl BatchProcessor {
         Self::validate_batch_body_file_args(operation)?;
         let extra_body_file = batch_body_file_arguments(operation);
         let matches = batch_operation_matches(spec, operation, &extra_body_file)?;
+        // Legacy interpolation can supply a token after plan validation.
+        if crate::cli::translate::has_show_examples_flag(&matches) {
+            return Err(Error::validation_error(
+                "--show-examples cannot execute a batch operation",
+            ));
+        }
         let mut resolved_headers = provenance
             .map(|(authored, store)| {
                 header_provenance::resolve_headers(authored, store, &extra_body_file, &matches)
