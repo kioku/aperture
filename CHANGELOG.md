@@ -2,7 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-30
+
+### Dependencies and SDK migration
+
+- Update Hyper to 1.11.1 and switch to the maintained YAML Serde fork.
+- The Rust SDK's `Error::Yaml` variant now wraps `yaml_serde::Error`.
+  Callers that construct this variant or use its `From` conversion can keep
+  their existing imports by declaring
+  `serde_yaml = { package = "yaml_serde", version = "0.10.4" }` in Cargo.toml.
 
 ### Batch execution
 
