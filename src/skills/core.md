@@ -217,7 +217,7 @@ operations:
 
 Dependent batches can overlap adjacent ready GETs. Writes run alone. Use `--batch-concurrency 1` for serial execution. Missing IDs/dependencies, cycles, undefined variables, and failed captures are errors. On failure the current read group can finish. Later groups are skipped. Completed calls are **not rolled back**. A dependent dry-run validates request construction, not response captures: capture queries can fail because dry-run request details are not real API responses. Inspect individual requests separately; do not weaken captures to make a dry run look successful.
 
-For APIs supporting idempotency, use a distinct stable `Idempotency-Key` in each write’s `headers`. Batch invocations reject a shared `--idempotency-key`.
+For APIs supporting idempotency, use a distinct stable `Idempotency-Key` in each write’s `headers`. Batch invocations reject `--idempotency-key` and an `Idempotency-Key` in `metadata.defaults.headers`.
 
 Batches are not transactions. With `--json-errors`, inspect `batch_execution_summary.operations` and every operation's success/error status, not just a summary count. Keep a record of successful mutations and reconcile uncertain outcomes before retrying a whole batch. Verify resulting state using discovered read operations.
 

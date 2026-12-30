@@ -146,6 +146,20 @@ pub async fn load(
         let file = legacy(&content)?;
         (file, guard::Guards::new(), Projection::default())
     };
+    let defaults = plan
+        .0
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.defaults.as_ref());
+    if defaults.is_some_and(|d| {
+        d.headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("idempotency-key"))
+    }) {
+        return Err(Error::validation_error(
+            "Set Idempotency-Key on individual writes, outside metadata.defaults.headers",
+        ));
+    }
     if piped && plan.0.operations.iter().any(competing_input) {
         return Err(Error::validation_error("With --batch-file - use inline bodies or fixed body file paths. Stdin is already consumed"));
     }
