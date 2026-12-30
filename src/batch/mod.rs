@@ -406,13 +406,16 @@ impl BatchProcessor {
         spec: &CachedSpec,
         operations: &[BatchOperation],
     ) -> Result<(), Error> {
-        if self.projection.reads.is_empty() {
+        if self.projection.reads.is_empty() && self.collections.is_empty() {
             return Ok(());
         }
         for op in operations {
             let id = op.id.as_deref().unwrap_or_default();
+            let collect = self.collections.contains_key(id);
             if let Some(read) = self.projection.reads.get(id) {
-                read.validate(spec, op, self.collections.contains_key(id))?;
+                read.validate(spec, op, collect)?;
+            } else if collect {
+                collect::validate(spec, op)?;
             }
         }
         Ok(())

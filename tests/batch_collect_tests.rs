@@ -8,6 +8,12 @@ use wiremock::{
 const COLLECT: &[&str] = &["--batch-collect", "scan=entries"];
 
 fn invoke(server: &MockServer, flags: &[&str], op: &str) -> Output {
+    let batch = json!({"operations":[{"id":"scan","args":["items",op],"capture":{"n":".count"}},
+ {"id":"follow","args":["items","save","--header","X-Count: {{n}}"],"depends_on":["scan"]}]});
+    invoke_plan(server, flags, &batch)
+}
+
+fn invoke_plan(server: &MockServer, flags: &[&str], batch: &Value) -> Output {
     let dir = tempfile::tempdir().unwrap();
     let cli = || {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_aperture"));
@@ -16,7 +22,9 @@ fn invoke(server: &MockServer, flags: &[&str], op: &str) -> Output {
         cmd
     };
     let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":server.uri()}],
- "paths":{"/items":{"get":{"tags":["items"],"operationId":"list",
+ "paths":{"/plain":{"get":{"tags":["items"],"operationId":"plain","responses":{"200":{"description":"OK"}}}},
+ "/items":{"get":{"tags":["items"],"operationId":"list",
+ "requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},
  "parameters":[{"in":"query","name":"after","schema":{"type":"string"}}],
  "x-aperture-pagination":{"strategy":"cursor","cursor_field":"meta.next","cursor_param":"after"},
  "responses":{"200":{"description":"OK"}}},
@@ -28,8 +36,6 @@ fn invoke(server: &MockServer, flags: &[&str], op: &str) -> Output {
         .unwrap()
         .status
         .success());
-    let batch = json!({"operations":[{"id":"scan","args":["items",op],"capture":{"n":".count"}},
- {"id":"follow","args":["items","save","--header","X-Count: {{n}}"],"depends_on":["scan"]}]});
     std::fs::write(dir.path().join("batch.json"), batch.to_string()).unwrap();
     cli()
         .args([
@@ -221,5 +227,27 @@ async fn item_budget_and_redirects_block_followups() {
         assert_eq!(summary(&out)[0]["outcome"], "incomplete");
         assert_eq!(summary(&out)[1]["outcome"], "skipped");
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn invalid_collection_stops_the_whole_plan_before_a_write() {
+    let server = MockServer::start().await;
+    for args in [
+        json!(["items", "save"]),
+        json!(["items", "plain"]),
+        json!(["items", "list", "--after", "first"]),
+        json!(["items", "list", "--after={{cursor}}"]),
+        json!(["items", "list", "--body={}"]),
+        json!(["items", "list", "--body-file", "unread.json"]),
+    ] {
+        let batch = json!({"operations":[
+            {"id":"first","args":["items","save"],"capture":{"cursor":".cursor"}},
+            {"id":"scan","depends_on":["first"],"args":args}
+        ]});
+        let out = invoke_plan(&server, COLLECT, &batch);
+        assert!(!out.status.success());
+        assert!(out.stdout.is_empty(), "{out:?}");
+        assert!(server.received_requests().await.unwrap().is_empty());
     }
 }
