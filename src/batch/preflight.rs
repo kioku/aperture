@@ -142,6 +142,20 @@ pub async fn load(
         let file = legacy(&content)?;
         (file, guard::Guards::new(), Projection::default())
     };
+    let defaults = plan
+        .0
+        .metadata
+        .as_ref()
+        .and_then(|meta| meta.defaults.as_ref());
+    if defaults.is_some_and(|d| {
+        d.headers
+            .keys()
+            .any(|k| k.eq_ignore_ascii_case("idempotency-key"))
+    }) {
+        return Err(Error::validation_error(
+            "Set Idempotency-Key on individual writes, outside metadata.defaults.headers",
+        ));
+    }
     if piped && plan.0.operations.iter().any(competing_input) {
         return Err(Error::validation_error("With --batch-file - use inline bodies or fixed body file paths. Stdin is already consumed"));
     }
@@ -170,10 +184,44 @@ pub fn check_filters(batch: &BatchFile, summary: Option<&str>) -> Result<(), Err
     Ok(())
 }
 
-pub(super) fn validate(operations: &[BatchOperation]) -> Result<(), Error> {
+// Parse the command shape without translating matches into a request. Translation
+// can read body files, consume stdin or require values from earlier responses.
+fn command(spec: &crate::cache::models::CachedSpec, op: &BatchOperation) -> Result<(), Error> {
+    let extra = super::batch_body_file_arguments(op);
+    let parsed = super::batch_operation_matches(spec, op, &extra);
+    if parsed.is_ok() || !op.args.iter().any(|arg| arg.contains("{{")) {
+        return parsed.map(drop);
+    }
+    // A boolean option cannot parse an unresolved capture. Check the grammar
+    // using a boolean value and leave validation of the real value to execution.
+    let mut sample = op.clone();
+    for arg in &mut sample.args {
+        if let Some((flag, _)) = arg
+            .split_once('=')
+            .filter(|(flag, value)| flag.starts_with("--") && value.starts_with("{{"))
+        {
+            *arg = format!("{flag}=true");
+        } else if arg.starts_with("{{") {
+            *arg = "true".into();
+        }
+    }
+    super::batch_operation_matches(spec, &sample, &extra).map(drop)
+}
+
+pub(super) fn validate(
+    spec: &crate::cache::models::CachedSpec,
+    operations: &[BatchOperation],
+) -> Result<(), Error> {
     let providers = super::graph::capture_providers(operations);
+    let mut checked = std::collections::HashSet::new();
     for (index, operation) in operations.iter().enumerate() {
         BatchProcessor::validate_batch_body_file_args(operation)?;
+        if !operation.headers.is_empty() || checked.insert((&operation.args, &operation.body_file))
+        {
+            command(spec,operation).map_err(|_| Error::validation_error(format!(
+                "Invalid command or arguments at operations[{index}]. Check the operation and flags with --describe-json"
+            )))?;
+        }
         let unresolved = super::graph::references(operation).any(|name| {
             providers
                 .get(name)
