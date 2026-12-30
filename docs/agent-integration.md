@@ -393,7 +393,7 @@ values, parameter constraints and response data are checked at execution time. E
 It checks result IDs against the input in order. Failed or skipped operations still
 exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
 
-- `outcome` is `success`, `failed`, `capture_failed`, `guard_failed`, `incomplete` (collection failed) or `skipped`.
+- `outcome` is `success`, `failed`, `capture_failed`, `guard_failed`, `incomplete` (collection or repeated read failed) or `skipped`.
 - `dispatch` is `not_sent` (includes dry runs and cache hits), `unknown` (a send was attempted without receiving headers) or `responded`.
 - `attempts` counts transport attempts. `http_status` is the latest attempt's status or null.
 
@@ -415,6 +415,16 @@ Guard sources bypass the response cache. A mismatch preserves the source receipt
 marks the dependent operation `guard_failed` and `not_sent`, then stops the batch.
 Dry runs check the file but cannot verify response values. Older parsers reject
 the object form. A readiness check cannot prevent changes between requests.
+
+### Wait for a GET response
+
+A strict GET can wait for a JSON Pointer to match a literal scalar. For example, after a write captures `job`, a dependent read can use the following operation.
+
+```json
+{"id":"status","args":["jobs","get","--id","{{job}}"],"wait":{"path":"/done","equals":true,"attempts":10,"interval_ms":500,"timeout_ms":10000}}
+```
+
+All five fields are required. The first GET runs immediately. Specify 1–60 attempts, 50–60000 ms between attempts and a 1–60000 ms total deadline. Use a fixed GET without a body or page collection. Each request counts against the rate limit. Polls bypass caching, redirects and automatic retries. Only a mismatched value triggers another read. Missing paths, invalid responses, request failures or exhausted limits fail the operation. Only the matching response reaches captures. Earlier writes are never replayed. Keep the unfiltered receipt and reconcile any previous write before retrying.
 
 A POST can return 201 and then fail capture. A missing response also leaves the
 write uncertain. Reconcile by reading state before retrying. Strict mode does
