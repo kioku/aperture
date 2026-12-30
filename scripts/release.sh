@@ -1,5 +1,5 @@
 #!/bin/bash
-set -e
+set -euo pipefail
 
 # Release script - updates version, commits, tags, and pushes
 # CI handles: crates.io, binaries, GitHub release, Homebrew
@@ -18,13 +18,14 @@ if [ -z "$VERSION" ]; then
 fi
 
 # Validate version format
-if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+if ! [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
     echo -e "${RED}Error: Invalid version format. Expected: X.Y.Z${NC}"
     exit 1
 fi
 
 # Check for uncommitted changes
-if ! git diff --quiet || ! git diff --cached --quiet; then
+status=$(git status --porcelain --untracked-files=normal)
+if [[ -n "$status" ]]; then
     echo -e "${RED}Error: You have uncommitted changes. Please commit or stash them first.${NC}"
     exit 1
 fi
@@ -32,12 +33,12 @@ fi
 # Check we're on main branch
 BRANCH=$(git branch --show-current)
 if [ "$BRANCH" != "main" ]; then
-    echo -e "${YELLOW}Warning: You're on branch '$BRANCH', not 'main'.${NC}"
-    echo "Continue anyway? (y/n)"
-    read -r CONFIRM
-    if [[ $CONFIRM != "y" ]]; then
-        exit 1
-    fi
+    echo "Release from main only." >&2
+    exit 1
+fi
+if git show-ref --verify --quiet "refs/tags/v$VERSION"; then
+    echo "Release tag already exists." >&2
+    exit 1
 fi
 
 # Get current version
@@ -48,7 +49,7 @@ echo -e "New version:     ${GREEN}${VERSION}${NC}"
 # Confirm
 echo ""
 echo "This will:"
-echo "  1. Update Cargo.toml to version ${VERSION}"
+echo "  1. Update Cargo.toml and Cargo.lock to version ${VERSION}"
 echo "  2. Commit: 'chore: release v${VERSION}'"
 echo "  3. Create tag: v${VERSION}"
 echo "  4. Push commit and tag to origin"
@@ -62,14 +63,12 @@ if [[ $CONFIRM != "y" ]]; then
     exit 1
 fi
 
-# Update Cargo.toml version
-echo -e "\n${GREEN}Updating Cargo.toml...${NC}"
-sed -i.bak "s/^version = \"${CURRENT_VERSION}\"/version = \"${VERSION}\"/" Cargo.toml
-rm -f Cargo.toml.bak
-
-# Update Cargo.lock
-echo -e "${GREEN}Updating Cargo.lock...${NC}"
-cargo check --quiet 2>/dev/null || cargo generate-lockfile --quiet
+# Update only the package version. Cargo must accept the existing resolution.
+sed -i.bak '/^\[package\]$/,/^\[/s/^version = ".*"$/version = "'"${VERSION}"'"/' Cargo.toml
+sed -i.bak '/^name = "aperture-cli"$/,/^\[/s/^version = ".*"$/version = "'"${VERSION}"'"/' Cargo.lock
+rm -f Cargo.toml.bak Cargo.lock.bak
+grep -Fxq "version = \"${VERSION}\"" Cargo.toml
+cargo check --locked
 
 # Commit
 echo -e "${GREEN}Committing...${NC}"
@@ -82,7 +81,7 @@ git tag "v${VERSION}"
 
 # Push
 echo -e "${GREEN}Pushing to origin...${NC}"
-git push && git push --tags
+git push --atomic origin HEAD:refs/heads/main "refs/tags/v${VERSION}:refs/tags/v${VERSION}"
 
 echo ""
 echo -e "${GREEN}Done!${NC}"
