@@ -2,6 +2,23 @@
 
 All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+### Batch execution
+
+- Keep strict captures bound to their options, including boolean values in repeated reads.
+- Check every selected cursor operation before starting the batch.
+- Reject discovery flags in batch operations. Run discovery separately.
+- Preserve the operation receipt without captured outputs if a summary filter fails.
+- Reject strict-only fields in the SDK file parser. Use the strict CLI for these plans.
+  Set idempotency keys on individual writes instead of sharing a default.
+
+### Release tooling
+
+- Build and publish the verified tag revision with locked dependencies.
+- Prepare version changes separately from tagging the reviewed commit.
+- Check binary size measurements against the selected commit and package version.
+
 ## [0.3.0] - 2026-12-29
 
 ### Bug Fixes

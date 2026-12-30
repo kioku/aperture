@@ -228,8 +228,10 @@ as unstable. The MSRV job uses explicit `cargo +1.91.0` commands so the stable
 
 Prepare the changelog on main before tagging. The release workflow generates
 notes from the tagged revision and leaves the branch unchanged. The release
-helper updates the package version in both Cargo files and runs a locked check
-before pushing main and the single version tag atomically.
+helper prepares both Cargo files and stops for review when the requested
+version differs. After CI passes, rerun it from clean main at the same revision
+as origin/main. It runs a locked check and asks for confirmation before pushing
+only the requested tag.
 
 For a manual release, select the existing release tag as the workflow ref
 (or main at that exact commit) and enter the same `vX.Y.Z` tag. The tag must
