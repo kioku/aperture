@@ -288,7 +288,10 @@ impl BatchProcessor {
         self
     }
 
-    /// Parses a batch file from the given path
+    /// Parses a JSON or YAML batch file using the legacy CLI/SDK contract.
+    /// Strict CLI extensions require the CLI planner and are rejected here.
+    /// Use this entry point for documents. Direct Serde decoding of input
+    /// structs only reads their declared fields.
     ///
     /// # Errors
     ///
@@ -301,19 +304,13 @@ impl BatchProcessor {
             .await
             .map_err(|e| Error::io_error(format!("Failed to read batch file: {e}")))?;
 
-        // Try to parse as JSON first, then YAML
-        if let Ok(batch_file) = serde_json::from_str::<BatchFile>(&content) {
-            return Ok(batch_file);
-        }
-
-        if let Ok(batch_file) = serde_yaml::from_str::<BatchFile>(&content) {
-            return Ok(batch_file);
-        }
-
-        Err(Error::validation_error(format!(
-            "Failed to parse batch file as JSON or YAML: {}",
-            path.display()
-        )))
+        preflight::legacy_document(&content)?;
+        // Decode from the original text to preserve YAML scalar coercions.
+        let batch = serde_json::from_str(&content)
+            .or_else(|_| serde_yaml::from_str(&content))
+            .map_err(|_| Error::validation_error("Failed to parse batch file as JSON or YAML"))?;
+        preflight::check_defaults(&batch)?;
+        Ok(batch)
     }
 
     /// Executes a batch of operations.
@@ -366,6 +363,7 @@ impl BatchProcessor {
             proxy_override: self.proxy_override.clone(),
             no_validate_parameters: self.no_validate_parameters,
         };
+        preflight::check_execution(&batch_file)?;
         apply_batch_header_defaults(&mut batch_file);
         if !self.receipts.is_empty() {
             preflight::validate(spec, &batch_file.operations)?;
@@ -406,13 +404,16 @@ impl BatchProcessor {
         spec: &CachedSpec,
         operations: &[BatchOperation],
     ) -> Result<(), Error> {
-        if self.projection.reads.is_empty() {
+        if self.projection.reads.is_empty() && self.collections.is_empty() {
             return Ok(());
         }
         for op in operations {
             let id = op.id.as_deref().unwrap_or_default();
+            let collect = self.collections.contains_key(id);
             if let Some(read) = self.projection.reads.get(id) {
-                read.validate(spec, op, self.collections.contains_key(id))?;
+                read.validate(spec, op, collect)?;
+            } else if collect {
+                collect::validate(spec, op)?;
             }
         }
         Ok(())
@@ -1073,6 +1074,12 @@ impl BatchProcessor {
         Self::validate_batch_body_file_args(operation)?;
         let extra_body_file = batch_body_file_arguments(operation);
         let matches = batch_operation_matches(spec, operation, &extra_body_file)?;
+        // Legacy interpolation can supply a token after plan validation.
+        if crate::cli::translate::has_show_examples_flag(&matches) {
+            return Err(Error::validation_error(
+                "--show-examples cannot execute a batch operation",
+            ));
+        }
         let mut resolved_headers = provenance
             .map(|(authored, store)| {
                 header_provenance::resolve_headers(authored, store, &extra_body_file, &matches)

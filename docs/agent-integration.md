@@ -304,8 +304,12 @@ select the batch ID and top-level array field explicitly, for example
 `aperture api --batch-file reads.json --batch-collect scan=entries demo`.
 Repeat the flag for other IDs. This implies strict batch IDs.
 
-The operation needs cursor metadata and a declared query parameter. Start
-without a cursor. Each HTTP 200 page must have the selected array and a cursor
+Run `--show-examples` on a single operation or `--describe-json` on the API
+to inspect it before preparing a batch. Discovery flags in batch operation
+arguments cause the plan to fail before any request.
+
+Before any request, Aperture checks each collection target for a fixed GET,
+cursor metadata and a declared query parameter. Omit the body and initial cursor. Each HTTP 200 page must have the selected array and a cursor
 field containing a nonblank string, unsigned integer or explicit terminal null.
 Collection rejects missing fields, repeated pages, partial responses, redirects,
 and Link headers. It disables cache and retries and honors the batch rate limit.
@@ -364,6 +368,16 @@ When the plan consumes stdin, request bodies must use inline values or fixed pat
 }
 ```
 
+**SDK file support**
+
+Use `BatchProcessor::parse_batch_file` to read JSON or YAML batch documents.
+It supports the same fields as the CLI without strict mode, including captures,
+string dependencies, file bodies and per-operation headers. Extra annotations
+are allowed. Structured `body`, `wait`, `foreach`, guarded dependencies and
+`outputs` require the CLI with `--batch-strict`. Direct Serde decoding of public
+structs ignores extra fields and does not check the document contract.
+Both CLI and SDK execution reject a shared default `Idempotency-Key`.
+
 **Field requirements:**
 - `operations` is the only required field
 - `metadata` is optional, used for documentation
@@ -388,10 +402,17 @@ For APIs supporting idempotency, use a distinct stable `Idempotency-Key` in each
 Use `--batch-strict --json-errors` with `--batch-file` for machine-checked completion.
 Strict mode requires a nonempty batch with unique, nonblank IDs before any request.
 It rejects unknown fields, unresolved capture references (including headers and
-body file paths), missing dependencies and cycles before dispatch. Strict mode also checks fixed commands and argument structure. Body files, captured
+body file paths), missing dependencies and cycles before dispatch. Strict mode also checks fixed commands and argument structure.
+Use captures as option values, for example `["--id", "{{id}}"]` or `["--id={{id}}"]`.
+Both forms keep a leading hyphen in the value. Captured boolean values must parse
+as `true` or `false`. Keep command and option names literal. Body files, captured
 values, parameter constraints and response data are checked at execution time. Earlier writes are never rolled back.
 It checks result IDs against the input in order. Failed or skipped operations still
 exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
+
+If a summary filter fails after execution, stdout contains the full operation
+receipt without captured `outputs`. The process reports a separate filter error
+on stderr and exits nonzero. Check dispatch and status before retrying a write.
 
 - `outcome` is `success`, `failed`, `capture_failed`, `guard_failed`, `incomplete` (collection or repeated read failed) or `skipped`.
 - `dispatch` is `not_sent` (includes dry runs and cache hits), `unknown` (a send was attempted without receiving headers) or `responded`.

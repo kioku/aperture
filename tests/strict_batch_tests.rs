@@ -21,7 +21,7 @@ fn run_plan(url: &str, plan: &str, flags: &[&str], stdin: bool) -> Output {
         cmd
     };
     let op = json!({"tags":["items"],"operationId":"create","parameters":[{"in":"query","name":"active","schema":{"type":"boolean"}}],"requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},"responses":{"201":{"description":"Created"}}});
-    let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":url}],"paths":{"/items/{id}":{"get":{"tags":["items"],"operationId":"detail","parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"string"}}],"responses":{"200":{"description":"OK"}}}},"/items":{"post":op,"get":{"tags":["items"],"operationId":"inspect","responses":{"200":{"description":"OK"}}}}}});
+    let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":url}],"paths":{"/items/{id}":{"get":{"tags":["items"],"operationId":"detail","parameters":[{"in":"path","name":"id","required":true,"schema":{"type":"string"}},{"in":"query","name":"active","schema":{"type":"boolean"}}],"responses":{"200":{"description":"OK"}}}},"/items":{"post":op,"get":{"tags":["items"],"operationId":"inspect","responses":{"200":{"description":"OK"}}}}}});
     std::fs::write(dir.path().join("api.json"), spec.to_string()).unwrap();
     assert!(cli()
         .args(["config", "api", "add", "demo", "api.json"])
@@ -914,4 +914,118 @@ async fn independent_summary_rejects_duplicate_decoded_keys_without_a_capture() 
         assert_eq!(rows(&out)[0]["success"], false);
     }
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn strict_captures_preserve_option_value_roles() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"label":"--active"})))
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let seed = json!({"id":"read","args":["items","inspect"],"capture":{"label":".label"}});
+    for args in [
+        json!(["items", "create", "--active", "{{label}}"]),
+        json!(["items", "create", "--active={{label}}"]),
+    ] {
+        let out = run(
+            &server.uri(),
+            &json!([seed,{"id":"write","args":args}]),
+            &["--batch-strict"],
+        );
+        assert!(!out.status.success());
+        assert_eq!(rows(&out)[1]["dispatch"], "not_sent");
+    }
+    let out = run(
+        &server.uri(),
+        &json!([seed,{"id":"detail","args":["items","detail","--id","{{label}}"]}]),
+        &["--batch-strict"],
+    );
+    assert!(out.status.success());
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 4);
+    assert_eq!(requests[3].url.path(), "/items/--active");
+}
+
+#[tokio::test]
+async fn foreach_accepts_a_separate_boolean_capture() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::path("/items"))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"ids":["a"], "active":false})),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::path("/items/a"))
+        .and(wiremock::matchers::query_param("active", "false"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let plan = json!([
+        {"id":"source","args":["items","inspect"],"capture":{"ids":".ids","flag":".active"}},
+        {"id":"details","args":["items","detail","--active","{{flag}}"],"foreach":{"from":"ids","param":"id"}}
+    ]);
+    assert!(run(&server.uri(), &plan, &["--batch-strict"])
+        .status
+        .success());
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn summary_projection_errors_preserve_only_the_receipt() {
+    for status in [201, 409] {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(json!({"value":"example-output"})),
+            )
+            .mount(&server)
+            .await;
+        let plan = json!({"operations":[
+            {"id":"write","args":["items","create"],"capture":{"value":".value"}}
+        ],"outputs":["value"]});
+        let out = run_plan(
+            &server.uri(),
+            &plan.to_string(),
+            &[
+                "--batch-strict",
+                "--jq",
+                ".batch_execution_summary.total_operations | map(.private_marker)",
+            ],
+            false,
+        );
+        assert!(!out.status.success());
+        let row = &rows(&out)[0];
+        assert_eq!(row["dispatch"], "responded");
+        assert_eq!(row["http_status"], status);
+        assert_eq!(row["attempts"], 1);
+        assert_eq!(row["success"], status == 201);
+        let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(receipt.get("outputs").is_none());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("summary filter"), "{error}");
+        assert!(!error.contains("private_marker") && !error.contains("example-output"));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn discovery_flags_cannot_start_batch_requests() {
+    let server = MockServer::start().await;
+    for flags in [&[][..], &["--batch-strict"]] {
+        for option in ["--show-examples", "--describe-json"] {
+            let operations = json!([
+                {"id":"first","args":["items","create"]},
+                {"id":"second","args":["items","create",option]}
+            ]);
+            let output = run(&server.uri(), &operations, flags);
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(option));
+        }
+    }
+    assert!(server.received_requests().await.unwrap().is_empty());
 }

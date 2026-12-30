@@ -1,6 +1,6 @@
 [package]
 name = "aperture-cli"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2021"
 rust-version = "1.91"
 description = "Dynamic CLI generator for OpenAPI specifications"
@@ -51,7 +51,7 @@ strsim = "0.11"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 serde = "1.0.228"
 serde_json = "1.0.149"
-serde_yaml = "0.9.34"
+serde_yaml = { package = "yaml_serde", version = "0.10.4" }
 shellexpand = "3.1.1"
 tabled = { version = "0.22.0", default-features = false, features = ["std"] }
 thiserror = "2.0.18"

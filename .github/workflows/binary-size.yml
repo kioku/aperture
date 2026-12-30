@@ -4,8 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Version to record (e.g. 0.1.9). Defaults to Cargo.toml version.'
+        description: 'Optional expected Cargo.toml version (e.g. 0.1.9).'
         required: false
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -34,23 +37,42 @@ jobs:
             os: windows-latest
 
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Install cross
         if: matrix.cross
-        run: cargo install cross --locked
+        run: cargo install cross --version 0.2.5 --locked
+
+      - name: Verify and embed checked-out source identity
+        shell: bash
+        env:
+          EXPECTED_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          status=$(git status --porcelain --untracked-files=normal)
+          [[ "$revision" == "$EXPECTED_REVISION" && -z "$status" ]]
+          echo "APERTURE_BUILD_REVISION=$revision" >> "$GITHUB_ENV"
+          echo "APERTURE_BUILD_SOURCE_STATE=clean" >> "$GITHUB_ENV"
 
       - name: Build release (cross)
         if: matrix.cross
-        run: cross build --release --target ${{ matrix.target }}
+        run: cross build --locked --release --target ${{ matrix.target }}
+        env:
+          CROSS_BUILD_ENV_PASSTHROUGH: APERTURE_BUILD_REVISION APERTURE_BUILD_SOURCE_STATE
 
       - name: Build release (native)
         if: "!matrix.cross"
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Record size (Unix)
         if: runner.os != 'Windows'
@@ -83,7 +105,7 @@ jobs:
           Set-Content -Path "measurement.json" -Value "{`"bytes`": $size}"
 
       - name: Upload measurement
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: size-${{ matrix.target }}
           path: measurement.json
@@ -92,17 +114,18 @@ jobs:
     name: Update binary-sizes.json
     runs-on: ubuntu-latest
     needs: measure
+    if: github.ref_type == 'branch'
     permissions:
       contents: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          # Push back to the triggering branch, not a detached HEAD.
-          ref: ${{ github.ref }}
+          ref: ${{ github.sha }}
+          persist-credentials: false
 
       - name: Download all measurements
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           pattern: size-*
           path: /tmp/measurements
@@ -111,12 +134,13 @@ jobs:
       - name: Resolve version
         id: version
         shell: bash
+        env:
+          REQUESTED_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            echo "version=${{ inputs.version }}" >> $GITHUB_OUTPUT
-          else
-            echo "version=$(grep '^version' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')" >> $GITHUB_OUTPUT
-          fi
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ -z "$REQUESTED_VERSION" || "$REQUESTED_VERSION" == "$version" ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Append measurement to binary-sizes.json
         shell: bash
@@ -158,6 +182,8 @@ jobs:
           mv docs/binary-sizes.json.tmp docs/binary-sizes.json
 
       - name: Commit updated binary-sizes.json
+        env:
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           git config user.name  "github-actions[bot]"
@@ -167,5 +193,6 @@ jobs:
             echo "No changes to commit."
           else
             git commit -m "chore: record binary sizes for v${{ steps.version.outputs.version }}"
-            git push
+            gh auth setup-git
+            git push origin "HEAD:$GITHUB_REF"
           fi

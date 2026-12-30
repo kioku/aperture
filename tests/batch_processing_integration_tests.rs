@@ -1061,3 +1061,51 @@ async fn failed_batch_returns_control_to_embedding_caller() {
         assert!(api::is_reported_failure(&error));
     }
 }
+
+#[tokio::test]
+async fn sdk_parser_distinguishes_annotations_from_strict_execution_fields() {
+    for document in [
+        r#"{"operations":[{"args":[],"body":null}]}"#,
+        "operations: [{args: [], wait: {}}]",
+        "operations: [{args: [], foreach: {}}]",
+        "operations: []\noutputs: [id]",
+        "operations: [{args: [], depends_on: [{id: first, path: /ready, equals: true}]}]",
+    ] {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(document.as_bytes()).unwrap();
+        let err = BatchProcessor::parse_batch_file(file.path())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("--batch-strict"), "{err}");
+    }
+    let mut file = NamedTempFile::new().unwrap();
+    file.write_all(
+        b"note: demo\noperations: [{args: [users, get, --id, 42], note: demo, depends_on: [first]}]",
+    )
+    .unwrap();
+    let batch = BatchProcessor::parse_batch_file(file.path()).await.unwrap();
+    assert_eq!(batch.operations[0].args[3], "42");
+}
+
+#[tokio::test]
+async fn sdk_rejects_default_idempotency_keys_before_execution() {
+    let document = r#"{"metadata":{"defaults":{"headers":{"IDEMPOTENCY-key":"example"}}},"operations":[{"args":["users","get-user-by-id","--id","1"]}]}"#;
+    let mut file = NamedTempFile::new().unwrap();
+    file.write_all(document.as_bytes()).unwrap();
+    assert!(BatchProcessor::parse_batch_file(file.path()).await.is_err());
+    let batch: BatchFile = serde_json::from_str(document).unwrap();
+    let processor = BatchProcessor::new(BatchConfig::default());
+    let error = processor
+        .execute_batch(
+            &create_test_spec(),
+            batch,
+            None,
+            None,
+            true,
+            &OutputFormat::Json,
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("Idempotency-Key"));
+}

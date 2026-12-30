@@ -1,4 +1,4 @@
-//! Strict CLI files must fail before dispatch. Keep the public SDK parser permissive.
+//! Strict CLI plans and the shared legacy CLI/SDK batch file contract.
 use super::{guard, BatchFile, BatchOperation, BatchProcessor, Projection};
 use crate::error::Error;
 use serde::Deserialize;
@@ -75,28 +75,75 @@ fn parse(content: &str) -> Result<(BatchFile, guard::Guards, Projection), Error>
         check_fields(entry, FIELDS, &format!("operations[{index}]"))?;
         guard::extract(entry, index, &mut guards)?;
     }
-    let mut file = BatchFile::deserialize(&doc)
-        .map_err(|_| Error::validation_error("Invalid strict batch field type or missing args"))?;
+    let mut file = strict_file(&doc)?;
     let projection = Projection::from_document(&doc, &mut file)?;
     Ok((file, guards, projection))
 }
 
-fn legacy(content: &str) -> Result<BatchFile, Error> {
+fn strict_file(doc: &Value) -> Result<BatchFile, Error> {
+    let mut file = BatchFile::deserialize(doc)
+        .map_err(|_| Error::validation_error("Invalid strict batch field type or missing args"))?;
+    for (index, operation) in file.operations.iter_mut().enumerate() {
+        bind_values(&mut operation.args, index)?;
+    }
+    Ok(file)
+}
+
+// Keep capture values in the same clap argument through both parses. In
+// particular, a boolean accepts a missing value, so a separate token that
+// happens to look like an option could otherwise change the command shape.
+fn bind_values(args: &mut Vec<String>, index: usize) -> Result<(), Error> {
+    let mut bound: Vec<String> = Vec::with_capacity(args.len());
+    for arg in std::mem::take(args) {
+        let separate = arg.split_once("{{").is_some_and(|(prefix, _)| {
+            !(prefix.starts_with("-H") || (prefix.starts_with("--") && prefix.contains('=')))
+        });
+        if !separate {
+            bound.push(arg);
+            continue;
+        }
+        let flag = bound.last_mut().filter(|previous| {
+            previous.as_str() == "-H"
+                || (previous.starts_with("--") && previous.len() > 2 && !previous.contains('='))
+        });
+        let Some(flag) = flag.filter(|_| !arg.starts_with('-')) else {
+            return Err(Error::validation_error(format!(
+                "Expected a fixed option for a capture at operations[{index}]"
+            )));
+        };
+        flag.push('=');
+        flag.push_str(&arg);
+    }
+    *args = bound;
+    Ok(())
+}
+
+pub(super) fn legacy_document(content: &str) -> Result<Value, Error> {
     let invalid = || Error::validation_error("Failed to parse batch file as JSON or YAML");
     let doc: Value = serde_json::from_str(content)
         .or_else(|_| serde_yaml::from_str(content))
         .map_err(|_| invalid())?;
-    let body = doc["operations"].as_sequence().is_some_and(|operations| {
+    let extensions = doc["operations"].as_sequence().is_some_and(|operations| {
         operations.iter().any(|op| {
-            op.get("body").is_some() || op.get("wait").is_some() || op.get("foreach").is_some()
+            ["body", "wait", "foreach"]
+                .iter()
+                .any(|key| op.get(*key).is_some())
+                || op["depends_on"]
+                    .as_sequence()
+                    .is_some_and(|edges| edges.iter().any(Value::is_mapping))
         })
     });
-    if body || doc.get("outputs").is_some() {
+    if extensions || doc.get("outputs").is_some() {
         return Err(Error::validation_error(
-            "Use --batch-strict for body, wait, foreach and outputs",
+            "Use the CLI with --batch-strict for body, wait, foreach, guarded dependencies and outputs",
         ));
     }
-    serde_yaml::from_value(doc).map_err(|_| invalid())
+    Ok(doc)
+}
+
+fn legacy(content: &str) -> Result<BatchFile, Error> {
+    serde_yaml::from_value(legacy_document(content)?)
+        .map_err(|_| Error::validation_error("Failed to parse batch file as JSON or YAML"))
 }
 
 fn competing_input(op: &BatchOperation) -> bool {
@@ -146,8 +193,37 @@ pub async fn load(
         let file = legacy(&content)?;
         (file, guard::Guards::new(), Projection::default())
     };
-    let defaults = plan
-        .0
+    check_defaults(&plan.0)?;
+    if piped && plan.0.operations.iter().any(competing_input) {
+        return Err(Error::validation_error("With --batch-file - use inline bodies or fixed body file paths. Stdin is already consumed"));
+    }
+    Ok(plan)
+}
+
+pub fn reject_discovery(args: &[String]) -> Result<(), Error> {
+    if args.iter().any(|arg| {
+        matches!(
+            arg.split('=').next(),
+            Some("--show-examples" | "--describe-json")
+        )
+    }) {
+        return Err(Error::validation_error(
+            "Use --show-examples or --describe-json separately from batch execution",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_execution(batch: &BatchFile) -> Result<(), Error> {
+    check_defaults(batch)?;
+    for op in &batch.operations {
+        reject_discovery(&op.args)?;
+    }
+    Ok(())
+}
+
+pub(super) fn check_defaults(batch: &BatchFile) -> Result<(), Error> {
+    let defaults = batch
         .metadata
         .as_ref()
         .and_then(|meta| meta.defaults.as_ref());
@@ -160,10 +236,7 @@ pub async fn load(
             "Set Idempotency-Key on individual writes, outside metadata.defaults.headers",
         ));
     }
-    if piped && plan.0.operations.iter().any(competing_input) {
-        return Err(Error::validation_error("With --batch-file - use inline bodies or fixed body file paths. Stdin is already consumed"));
-    }
-    Ok(plan)
+    Ok(())
 }
 
 pub fn check_filters(batch: &BatchFile, summary: Option<&str>) -> Result<(), Error> {
@@ -190,11 +263,14 @@ pub fn check_filters(batch: &BatchFile, summary: Option<&str>) -> Result<(), Err
 
 // Parse the command shape without translating matches into a request. Translation
 // can read body files, consume stdin or require values from earlier responses.
-fn command(spec: &crate::cache::models::CachedSpec, op: &BatchOperation) -> Result<(), Error> {
+pub(super) fn command(
+    spec: &crate::cache::models::CachedSpec,
+    op: &BatchOperation,
+) -> Result<clap::ArgMatches, Error> {
     let extra = super::batch_body_file_arguments(op);
     let parsed = super::batch_operation_matches(spec, op, &extra);
     if parsed.is_ok() || !op.args.iter().any(|arg| arg.contains("{{")) {
-        return parsed.map(drop);
+        return parsed;
     }
     // A boolean option cannot parse an unresolved capture. Check the grammar
     // using a boolean value and leave validation of the real value to execution.
@@ -205,11 +281,9 @@ fn command(spec: &crate::cache::models::CachedSpec, op: &BatchOperation) -> Resu
             .filter(|(flag, value)| flag.starts_with("--") && value.starts_with("{{"))
         {
             *arg = format!("{flag}=true");
-        } else if arg.starts_with("{{") {
-            *arg = "true".into();
         }
     }
-    super::batch_operation_matches(spec, &sample, &extra).map(drop)
+    super::batch_operation_matches(spec, &sample, &extra)
 }
 
 pub(super) fn validate(

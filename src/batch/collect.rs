@@ -1,5 +1,5 @@
 //! Explicit cursor inventories. Publish only a complete result to captures.
-use super::{BatchFile, BatchProcessor};
+use super::{BatchFile, BatchOperation, BatchProcessor};
 use crate::cache::models::{CachedSpec, PaginationStrategy};
 use crate::engine::executor;
 use crate::error::Error;
@@ -51,15 +51,35 @@ fn incomplete() -> Error {
     )
 }
 
-fn cursor<'a>(spec: &'a CachedSpec, call: &OperationCall) -> Result<(&'a str, &'a str), Error> {
+// Inspect the parsed options without translating a body or opening a file.
+pub(super) fn validate(spec: &CachedSpec, op: &BatchOperation) -> Result<(), Error> {
+    let matches = super::preflight::command(spec, op)?;
+    let id = crate::cli::translate::matches_to_operation_id(spec, &matches)?;
+    let (_, param) = cursor(spec, &id)?;
+    let mut leaf = &matches;
+    while let Some((_, child)) = leaf.subcommand() {
+        leaf = child;
+    }
+    if ["body", "body-file", param]
+        .iter()
+        .any(|name| leaf.try_contains_id(name).unwrap_or(false))
+    {
+        return Err(Error::validation_error(
+            "Start a batch collection without a body or initial cursor",
+        ));
+    }
+    Ok(())
+}
+
+fn cursor<'a>(spec: &'a CachedSpec, id: &str) -> Result<(&'a str, &'a str), Error> {
     let command = spec
         .commands
         .iter()
-        .find(|c| c.operation_id == call.operation_id)
+        .find(|c| c.operation_id == id)
         .ok_or_else(incomplete)?;
     let page = &command.pagination;
     if !command.method.eq_ignore_ascii_case("get")
-        || call.body.is_some()
+        || command.has_binary_response()
         || page.strategy != PaginationStrategy::Cursor
     {
         return Err(incomplete());
@@ -76,6 +96,17 @@ fn cursor<'a>(spec: &'a CachedSpec, call: &OperationCall) -> Result<(&'a str, &'
         return Err(incomplete());
     }
     Ok((field, param))
+}
+
+fn initial_cursor<'a>(
+    spec: &'a CachedSpec,
+    call: &OperationCall,
+) -> Result<(&'a str, &'a str), Error> {
+    let (next, param) = cursor(spec, &call.operation_id)?;
+    if call.body.is_some() || call.query_params.contains_key(param) {
+        return Err(incomplete());
+    }
+    Ok((next, param))
 }
 
 #[derive(Default)]
@@ -158,10 +189,7 @@ pub(super) async fn execute(
     field: &str,
     limiter: Option<&DefaultDirectRateLimiter>,
 ) -> Result<ExecutionResult, Error> {
-    let (next, param) = cursor(spec, &call)?;
-    if call.query_params.contains_key(param) {
-        return Err(incomplete());
-    }
+    let (next, param) = initial_cursor(spec, &call)?;
     ctx.auto_paginate = true;
     ctx.cache_config = None;
     ctx.retry_context = None;

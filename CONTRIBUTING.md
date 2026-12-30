@@ -223,3 +223,19 @@ source (`Duration::from_mins`/`from_hours`); Rust 1.90 rejects those constructor
 as unstable. The MSRV job uses explicit `cargo +1.91.0` commands so the stable
 `rust-toolchain.toml` cannot silently substitute a newer compiler. All checks use
 `--locked` and include test targets, default/no-default features, and all features.
+
+### Release source and version
+
+Prepare the changelog on main before tagging. The release workflow generates
+notes from the tagged revision and leaves the branch unchanged. The release
+helper prepares both Cargo files and stops for review when the requested
+version differs. After CI passes, rerun it from clean main at the same revision
+as origin/main. It runs a locked check and asks for confirmation before pushing
+only the requested tag.
+
+For a manual release, select the existing release tag as the workflow ref
+(or main at that exact commit) and enter the same `vX.Y.Z` tag. The tag must
+resolve to the event commit on main's history and match the package version.
+The binary size workflow measures the selected commit. Its optional version
+input checks the package version. Only branch runs can record measurements,
+and a concurrent branch update prevents a stale push.

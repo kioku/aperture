@@ -1,13 +1,5 @@
-# Complete release workflow: verify, publish, build binaries, create release, update homebrew
-# Triggered on version tags (v*) or manual dispatch
-#
-# Local workflow:
-#   1. Update version in Cargo.toml
-#   2. Commit: git commit -am "chore: bump version to 0.1.8"
-#   3. Tag: git tag v0.1.8
-#   4. Push: git push && git push --tags
-#
-# CI handles everything else: changelog, crates.io, binaries, GitHub release, Homebrew
+# Push a release tag, or dispatch from the same commit as an existing tag.
+# Prepare version, lockfile and changelog together before tagging.
 
 name: Release
 
@@ -22,7 +14,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -31,50 +23,26 @@ env:
 jobs:
   verify:
     name: Verify Release
+    if: github.ref_type == 'tag' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}
       version_num: ${{ steps.version.outputs.version_num }}
+      revision: ${{ steps.version.outputs.revision }}
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0  # Full history for git-cliff
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
 
-      - name: Get version from tag
+      - name: Verify release tag, revision and package version
         id: version
-        run: |
-          if [ "${{ github.event_name }}" == "workflow_dispatch" ]; then
-            VERSION="${{ github.event.inputs.tag }}"
-          else
-            VERSION="${GITHUB_REF#refs/tags/}"
-          fi
-          VERSION_NUM="${VERSION#v}"
-          echo "version=${VERSION}" >> $GITHUB_OUTPUT
-          echo "version_num=${VERSION_NUM}" >> $GITHUB_OUTPUT
-          echo "Tag version: ${VERSION} (${VERSION_NUM})"
-
-      - name: Validate semver format
-        run: |
-          VERSION_NUM="${{ steps.version.outputs.version_num }}"
-          if ! echo "${VERSION_NUM}" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::Invalid semver: ${VERSION_NUM}"
-            exit 1
-          fi
-          echo "Semver validated: ${VERSION_NUM}"
-
-      - name: Verify Cargo.toml version matches tag
-        run: |
-          CARGO_VERSION=$(grep '^version = ' Cargo.toml | head -1 | sed 's/version = "\(.*\)"/\1/')
-          TAG_VERSION="${{ steps.version.outputs.version_num }}"
-          echo "Cargo.toml version: ${CARGO_VERSION}"
-          echo "Tag version: ${TAG_VERSION}"
-          if [ "${CARGO_VERSION}" != "${TAG_VERSION}" ]; then
-            echo "::error::Version mismatch! Cargo.toml has ${CARGO_VERSION} but tag is v${TAG_VERSION}"
-            exit 1
-          fi
-          echo "Version verified: ${CARGO_VERSION}"
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: bash scripts/verify-release.sh
 
   ci:
     name: CI Gate (${{ matrix.os }})
@@ -85,21 +53,24 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Cache cargo registry
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-            target
           key: ${{ runner.os }}-cargo-release-ci-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-release-ci-
@@ -108,25 +79,37 @@ jobs:
         run: cargo fmt --check
 
       - name: Run clippy
-        run: cargo clippy --all-targets --features integration -- -D warnings
+        run: cargo clippy --locked --all-targets --features integration -- -D warnings
 
       - name: Run tests
-        run: cargo test --features integration
+        run: cargo test --locked --features integration
 
   publish-crates:
     name: Publish to crates.io
-    needs: [verify, ci]
+    needs: [verify, ci, build]
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify release tag, revision and package version
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: bash scripts/verify-release.sh
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
 
       - name: Publish to crates.io
-        run: cargo publish
+        run: cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
 
@@ -172,37 +155,42 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Install cross
         if: matrix.cross
-        run: cargo install cross --locked
+        run: cargo install cross --version 0.2.5 --locked
 
-      # cross forwards only explicitly allowed environment variables.
-      - name: Embed checked-out source identity
+      - name: Verify and embed checked-out source identity
         shell: bash
+        env:
+          EXPECTED_REVISION: ${{ needs.verify.outputs.revision }}
         run: |
-          echo "APERTURE_BUILD_REVISION=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-          if [ -z "$(git status --porcelain --untracked-files=normal)" ]; then
-            echo "APERTURE_BUILD_SOURCE_STATE=clean" >> "$GITHUB_ENV"
-          else
-            echo "APERTURE_BUILD_SOURCE_STATE=dirty" >> "$GITHUB_ENV"
-          fi
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          status=$(git status --porcelain --untracked-files=normal)
+          [[ "$revision" == "$EXPECTED_REVISION" && -z "$status" ]]
+          echo "APERTURE_BUILD_REVISION=$revision" >> "$GITHUB_ENV"
+          echo "APERTURE_BUILD_SOURCE_STATE=clean" >> "$GITHUB_ENV"
 
       - name: Build (cross)
         if: matrix.cross
-        run: cross build --release --target ${{ matrix.target }}
+        run: cross build --locked --release --target ${{ matrix.target }}
         env:
           CROSS_BUILD_ENV_PASSTHROUGH: APERTURE_BUILD_REVISION APERTURE_BUILD_SOURCE_STATE
 
       - name: Build (native)
         if: "!matrix.cross"
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
       - name: Package (Unix)
         if: matrix.archive == 'tar.gz'
@@ -229,32 +217,42 @@ jobs:
           echo "ARCHIVE=$ARCHIVE_NAME.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.target }}
           path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
           retention-days: 1
 
   release:
     name: Create GitHub Release
     needs: [verify, build, publish-crates]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          fetch-depth: 0  # Full history for git-cliff
-          ref: main       # Checkout main so we can push back
+          ref: ${{ needs.verify.outputs.revision }}
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify release tag, revision and package version
+        id: version
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: bash scripts/verify-release.sh
 
       - name: Install git-cliff
-        run: cargo install git-cliff --locked
+        run: cargo install git-cliff --version 2.10.1 --locked
 
       - name: Generate release notes
         run: |
           VERSION="${{ needs.verify.outputs.version }}"
           # Generate changelog for this version only (for GitHub Release body)
-          git-cliff --latest --strip header > release_notes.md
+          git-cliff --current --strip header > release_notes.md
 
           # Fallback if empty
           if [ ! -s release_notes.md ]; then
@@ -264,31 +262,8 @@ jobs:
           echo "=== Release Notes ==="
           cat release_notes.md
 
-      - name: Update CHANGELOG.md
-        run: |
-          VERSION="${{ needs.verify.outputs.version }}"
-          # Append-only: prepend this version's entry into the existing changelog
-          git-cliff --latest --prepend CHANGELOG.md
-
-          echo "=== CHANGELOG.md header ==="
-          head -6 CHANGELOG.md
-
-      - name: Commit and push changelog
-        run: |
-          VERSION="${{ needs.verify.outputs.version }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add CHANGELOG.md
-          # Only commit if the changelog actually changed
-          if git diff --cached --quiet; then
-            echo "CHANGELOG.md already up to date, skipping commit"
-          else
-            git commit -m "docs: update changelog for ${VERSION}"
-            git push origin main
-          fi
-
       - name: Download all artifacts
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: artifacts
 
@@ -301,18 +276,15 @@ jobs:
       - name: Generate checksums
         working-directory: release
         run: |
+          test "$(find . -type f | wc -l)" -eq 6
           sha256sum * > SHA256SUMS
           cat SHA256SUMS
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: ${{ needs.verify.outputs.version }}
-          name: ${{ needs.verify.outputs.version }}
-          body_path: release_notes.md
-          files: release/*
-          draft: false
-          prerelease: false
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: gh release create "$VERSION" --verify-tag --title "$VERSION" --notes-file release_notes.md release/*
 
   update-homebrew:
     name: Update Homebrew Formula
@@ -320,27 +292,31 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Download release assets and compute SHAs
+      - name: Download verified build artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: artifacts
+
+      - name: Compute Homebrew checksums
         id: sha
         run: |
           VERSION="${{ needs.verify.outputs.version }}"
-          BASE_URL="https://github.com/kioku/aperture/releases/download/${VERSION}"
 
-          # Download and compute SHA256 for each platform
+          set -euo pipefail
           for target in x86_64-apple-darwin aarch64-apple-darwin x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu; do
             FILE="aperture-${VERSION}-${target}.tar.gz"
-            curl -sL "${BASE_URL}/${FILE}" -o "${FILE}"
-            SHA=$(sha256sum "${FILE}" | cut -d' ' -f1)
+            SHA=$(sha256sum "artifacts/${target}/${FILE}" | cut -d' ' -f1)
             echo "${target}=${SHA}" >> $GITHUB_OUTPUT
             echo "${target}: ${SHA}"
           done
 
-      - name: Clone homebrew-tap
-        run: |
-          git clone https://x-access-token:${{ secrets.HOMEBREW_TAP_TOKEN }}@github.com/kioku/homebrew-tap.git
-          cd homebrew-tap
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+      - name: Checkout Homebrew tap
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: kioku/homebrew-tap
+          path: homebrew-tap
+          token: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          persist-credentials: false
 
       - name: Update formula
         run: |
@@ -396,8 +372,13 @@ jobs:
           cat homebrew-tap/Formula/aperture.rb
 
       - name: Commit and push
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
         run: |
           cd homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git add Formula/aperture.rb
           git commit -m "feat: update aperture to ${{ needs.verify.outputs.version }}"
+          gh auth setup-git
           git push
