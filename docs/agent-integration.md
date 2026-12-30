@@ -406,6 +406,10 @@ values, parameter constraints and response data are checked at execution time. E
 It checks result IDs against the input in order. Failed or skipped operations still
 exit nonzero. Read the summary even on failure. Use nonsensitive IDs.
 
+If a summary filter fails after execution, stdout contains the full operation
+receipt without captured `outputs`. The process reports a separate filter error
+on stderr and exits nonzero. Check dispatch and status before retrying a write.
+
 - `outcome` is `success`, `failed`, `capture_failed`, `guard_failed`, `incomplete` (collection or repeated read failed) or `skipped`.
 - `dispatch` is `not_sent` (includes dry runs and cache hits), `unknown` (a send was attempted without receiving headers) or `responded`.
 - `attempts` counts transport attempts. `http_status` is the latest attempt's status or null.

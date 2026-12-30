@@ -831,8 +831,20 @@ fn render_batch_json_summary(
         Some(jq_filter) => {
             let summary_json = serde_json::to_string(&summary)
                 .expect("JSON serialization of valid structure cannot fail");
-            // Batch diagnostics already omit arbitrary errors independently of auth.
-            executor::apply_jq_filter_with_diagnostics(&summary_json, jq_filter, true)?
+            let Ok(projected) =
+                executor::apply_jq_filter_with_diagnostics(&summary_json, jq_filter, true)
+            else {
+                // A failed projection must neither hide completed writes nor
+                // disclose captured outputs the filter might have excluded.
+                if let Some(fields) = summary.as_object_mut() {
+                    fields.remove("outputs");
+                }
+                write_stdout_line(&summary.to_string())?;
+                return Err(Error::validation_error(
+                    "Batch summary filter failed after execution. Check the receipt before retrying",
+                ));
+            };
+            projected
         }
         None => serde_json::to_string_pretty(&summary)
             .expect("JSON serialization of valid structure cannot fail"),

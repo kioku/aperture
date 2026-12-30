@@ -974,3 +974,41 @@ async fn foreach_accepts_a_separate_boolean_capture() {
         .success());
     assert_eq!(server.received_requests().await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn summary_projection_errors_preserve_only_the_receipt() {
+    for status in [201, 409] {
+        let server = MockServer::start().await;
+        Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(
+                ResponseTemplate::new(status).set_body_json(json!({"value":"example-output"})),
+            )
+            .mount(&server)
+            .await;
+        let plan = json!({"operations":[
+            {"id":"write","args":["items","create"],"capture":{"value":".value"}}
+        ],"outputs":["value"]});
+        let out = run_plan(
+            &server.uri(),
+            &plan.to_string(),
+            &[
+                "--batch-strict",
+                "--jq",
+                ".batch_execution_summary.total_operations | map(.private_marker)",
+            ],
+            false,
+        );
+        assert!(!out.status.success());
+        let row = &rows(&out)[0];
+        assert_eq!(row["dispatch"], "responded");
+        assert_eq!(row["http_status"], status);
+        assert_eq!(row["attempts"], 1);
+        assert_eq!(row["success"], status == 201);
+        let receipt: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(receipt.get("outputs").is_none());
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("summary filter"), "{error}");
+        assert!(!error.contains("private_marker") && !error.contains("example-output"));
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
