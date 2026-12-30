@@ -1295,7 +1295,7 @@ fn build_batch_retry_context(
         max_delay_ms,
         force_retry: operation.force_retry,
         method: None,               // Will be determined in executor
-        has_idempotency_key: false, // Batch operations don't support idempotency keys yet
+        has_idempotency_key: false, // The executor checks the final request headers
     }))
 }
 

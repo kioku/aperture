@@ -551,3 +551,31 @@ async fn unsupported_transforms_never_dispatch_in_strict_mode() {
     }
     assert!(server.received_requests().await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn reject_shared_key_but_send_operation_header() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::header(
+            "idempotency-key",
+            "example-write",
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    let mut operations = json!([{"id":"write","args":["items","create"]}]);
+    for extra in [vec![], vec!["--batch-strict"]] {
+        let mut flags = vec!["--idempotency-key", "example-shared"];
+        flags.extend(extra);
+        let out = run(&server.uri(), &operations, &flags);
+        assert!(!out.status.success());
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(message.contains("Idempotency-Key") && !message.contains("example-shared"));
+    }
+    operations[0]["headers"] = json!({"Idempotency-Key":"example-write"});
+    assert!(run(&server.uri(), &operations, &["--batch-strict"])
+        .status
+        .success());
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}

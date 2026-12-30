@@ -383,6 +383,8 @@ aperture api my-api --batch-file operations.json --batch-rate-limit 10
 aperture api my-api --batch-file operations.json --json-errors
 ```
 
+For APIs supporting idempotency, use a distinct stable `Idempotency-Key` in each write’s `headers`. Batch invocations reject a shared `--idempotency-key`.
+
 Use `--batch-strict --json-errors` with `--batch-file` for machine-checked completion.
 Strict mode requires a nonempty batch with unique, nonblank IDs before any request.
 It rejects unknown fields, unresolved capture references (including headers and

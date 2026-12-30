@@ -757,6 +757,11 @@ async fn load_batch(
     ),
     Error,
 > {
+    if execution.idempotency_key.is_some() {
+        return Err(Error::validation_error(
+            "Do not share --idempotency-key across a batch. Set an Idempotency-Key header on each supported write",
+        ));
+    }
     crate::batch::preflight::load(
         std::path::Path::new(path),
         execution.batch_strict || !execution.batch_collect.is_empty(),

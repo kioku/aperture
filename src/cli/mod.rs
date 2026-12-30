@@ -60,7 +60,11 @@ pub struct ExecutionFlags {
     pub no_validate_parameters: bool,
 
     /// Set the Idempotency-Key header for safe retries
-    #[arg(long, value_name = "KEY", help = "Set idempotency key header")]
+    #[arg(
+        long,
+        value_name = "KEY",
+        help = "Set idempotency key for one request. In batches use per-operation headers"
+    )]
     pub idempotency_key: Option<String>,
 
     /// Use a specific HTTP/HTTPS proxy for this invocation
