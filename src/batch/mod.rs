@@ -288,7 +288,10 @@ impl BatchProcessor {
         self
     }
 
-    /// Parses a batch file from the given path
+    /// Parses a JSON or YAML batch file using the legacy CLI/SDK contract.
+    /// Strict CLI extensions require the CLI planner and are rejected here.
+    /// Use this entry point for documents. Direct Serde decoding of input
+    /// structs only reads their declared fields.
     ///
     /// # Errors
     ///
@@ -301,19 +304,13 @@ impl BatchProcessor {
             .await
             .map_err(|e| Error::io_error(format!("Failed to read batch file: {e}")))?;
 
-        // Try to parse as JSON first, then YAML
-        if let Ok(batch_file) = serde_json::from_str::<BatchFile>(&content) {
-            return Ok(batch_file);
-        }
-
-        if let Ok(batch_file) = serde_yaml::from_str::<BatchFile>(&content) {
-            return Ok(batch_file);
-        }
-
-        Err(Error::validation_error(format!(
-            "Failed to parse batch file as JSON or YAML: {}",
-            path.display()
-        )))
+        preflight::legacy_document(&content)?;
+        // Decode from the original text to preserve YAML scalar coercions.
+        let batch = serde_json::from_str(&content)
+            .or_else(|_| serde_yaml::from_str(&content))
+            .map_err(|_| Error::validation_error("Failed to parse batch file as JSON or YAML"))?;
+        preflight::check_defaults(&batch)?;
+        Ok(batch)
     }
 
     /// Executes a batch of operations.
@@ -366,6 +363,7 @@ impl BatchProcessor {
             proxy_override: self.proxy_override.clone(),
             no_validate_parameters: self.no_validate_parameters,
         };
+        preflight::check_defaults(&batch_file)?;
         apply_batch_header_defaults(&mut batch_file);
         if !self.receipts.is_empty() {
             preflight::validate(spec, &batch_file.operations)?;

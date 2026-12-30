@@ -1,4 +1,4 @@
-//! Strict CLI files must fail before dispatch. Keep the public SDK parser permissive.
+//! Strict CLI plans and the shared legacy CLI/SDK batch file contract.
 use super::{guard, BatchFile, BatchOperation, BatchProcessor, Projection};
 use crate::error::Error;
 use serde::Deserialize;
@@ -118,22 +118,32 @@ fn bind_values(args: &mut Vec<String>, index: usize) -> Result<(), Error> {
     Ok(())
 }
 
-fn legacy(content: &str) -> Result<BatchFile, Error> {
+pub(super) fn legacy_document(content: &str) -> Result<Value, Error> {
     let invalid = || Error::validation_error("Failed to parse batch file as JSON or YAML");
     let doc: Value = serde_json::from_str(content)
         .or_else(|_| serde_yaml::from_str(content))
         .map_err(|_| invalid())?;
-    let body = doc["operations"].as_sequence().is_some_and(|operations| {
+    let extensions = doc["operations"].as_sequence().is_some_and(|operations| {
         operations.iter().any(|op| {
-            op.get("body").is_some() || op.get("wait").is_some() || op.get("foreach").is_some()
+            ["body", "wait", "foreach"]
+                .iter()
+                .any(|key| op.get(*key).is_some())
+                || op["depends_on"]
+                    .as_sequence()
+                    .is_some_and(|edges| edges.iter().any(Value::is_mapping))
         })
     });
-    if body || doc.get("outputs").is_some() {
+    if extensions || doc.get("outputs").is_some() {
         return Err(Error::validation_error(
-            "Use --batch-strict for body, wait, foreach and outputs",
+            "Use the CLI with --batch-strict for body, wait, foreach, guarded dependencies and outputs",
         ));
     }
-    serde_yaml::from_value(doc).map_err(|_| invalid())
+    Ok(doc)
+}
+
+fn legacy(content: &str) -> Result<BatchFile, Error> {
+    serde_yaml::from_value(legacy_document(content)?)
+        .map_err(|_| Error::validation_error("Failed to parse batch file as JSON or YAML"))
 }
 
 fn competing_input(op: &BatchOperation) -> bool {
@@ -183,8 +193,15 @@ pub async fn load(
         let file = legacy(&content)?;
         (file, guard::Guards::new(), Projection::default())
     };
-    let defaults = plan
-        .0
+    check_defaults(&plan.0)?;
+    if piped && plan.0.operations.iter().any(competing_input) {
+        return Err(Error::validation_error("With --batch-file - use inline bodies or fixed body file paths. Stdin is already consumed"));
+    }
+    Ok(plan)
+}
+
+pub(super) fn check_defaults(batch: &BatchFile) -> Result<(), Error> {
+    let defaults = batch
         .metadata
         .as_ref()
         .and_then(|meta| meta.defaults.as_ref());
@@ -197,10 +214,7 @@ pub async fn load(
             "Set Idempotency-Key on individual writes, outside metadata.defaults.headers",
         ));
     }
-    if piped && plan.0.operations.iter().any(competing_input) {
-        return Err(Error::validation_error("With --batch-file - use inline bodies or fixed body file paths. Stdin is already consumed"));
-    }
-    Ok(plan)
+    Ok(())
 }
 
 pub fn check_filters(batch: &BatchFile, summary: Option<&str>) -> Result<(), Error> {

@@ -364,6 +364,16 @@ When the plan consumes stdin, request bodies must use inline values or fixed pat
 }
 ```
 
+**SDK file support**
+
+Use `BatchProcessor::parse_batch_file` to read JSON or YAML batch documents.
+It supports the same fields as the CLI without strict mode, including captures,
+string dependencies, file bodies and per-operation headers. Extra annotations
+are allowed. Structured `body`, `wait`, `foreach`, guarded dependencies and
+`outputs` require the CLI with `--batch-strict`. Direct Serde decoding of public
+structs ignores extra fields and does not check the document contract.
+Both CLI and SDK execution reject a shared default `Idempotency-Key`.
+
 **Field requirements:**
 - `operations` is the only required field
 - `metadata` is optional, used for documentation
