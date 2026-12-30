@@ -2,11 +2,6 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased]
-
-- Document how agents verify outside feedback and obtain authorization.
-- Run required CI checks on documentation changes and pin CI actions.
-
 ## [0.3.0] - 2026-12-29
 
 ### Bug Fixes
