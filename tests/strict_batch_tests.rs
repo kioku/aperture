@@ -854,3 +854,25 @@ async fn foreach_stops_at_the_shared_response_limit() {
     // The two compact detail responses consume exactly 24 bytes.
     assert_eq!(server.received_requests().await.unwrap().len(), 3);
 }
+
+#[tokio::test]
+async fn independent_summary_rejects_duplicate_decoded_keys_without_a_capture() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            r#"[{"name":"first","\u006eame":"second"}]"#,
+            "application/json",
+        ))
+        .mount(&server)
+        .await;
+    for flags in [&[][..], &["--batch-strict"][..]] {
+        let out = run(
+            &server.uri(),
+            &json!([{"id":"scan","args":["items","inspect"],"use_cache":true}]),
+            flags,
+        );
+        assert!(!out.status.success());
+        assert_eq!(rows(&out)[0]["success"], false);
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
