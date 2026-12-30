@@ -20,6 +20,7 @@ const FIELDS: &[&str] = &[
     "depends_on",
     "body_file",
     "body",
+    "wait",
 ];
 
 fn check_fields(value: &Value, allowed: &[&str], location: &str) -> Result<(), Error> {
@@ -84,12 +85,14 @@ fn legacy(content: &str) -> Result<BatchFile, Error> {
     let doc: Value = serde_json::from_str(content)
         .or_else(|_| serde_yaml::from_str(content))
         .map_err(|_| invalid())?;
-    let body = doc["operations"]
-        .as_sequence()
-        .is_some_and(|operations| operations.iter().any(|op| op.get("body").is_some()));
+    let body = doc["operations"].as_sequence().is_some_and(|operations| {
+        operations
+            .iter()
+            .any(|op| op.get("body").is_some() || op.get("wait").is_some())
+    });
     if body || doc.get("outputs").is_some() {
         return Err(Error::validation_error(
-            "Use --batch-strict for body and outputs",
+            "Use --batch-strict for body, wait and outputs",
         ));
     }
     serde_yaml::from_value(doc).map_err(|_| invalid())

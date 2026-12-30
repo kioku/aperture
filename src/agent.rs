@@ -210,6 +210,12 @@ fn batch_operation_fields() -> Vec<BatchFieldInfo> {
             description:"Strict mode. Whole-value {{name}} references preserve JSON types and escaping. Conflicts with body flags and body_file.".into(),
         },
         BatchFieldInfo {
+            name: "wait".into(),
+            field_type: "object".into(),
+            required: false,
+            description: r#"Strict GET only. Repeat without cache or retries until a scalar matches. Example {"path":"/done","equals":true,"attempts":10,"interval_ms":500,"timeout_ms":10000}. Limits 60 attempts, 50 ms minimum interval and 60 s total."#.into(),
+        },
+        BatchFieldInfo {
             name: "body_file".into(),
             field_type: "string".into(),
             required: false,

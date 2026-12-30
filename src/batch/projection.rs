@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 
 #[derive(Default)]
 pub struct Projection {
+    pub(super) reads: std::sync::Arc<super::repeat::Reads>,
     outputs: HashSet<String>,
     bodies: HashMap<String, Value>,
     pub(super) needed: HashSet<String>,
@@ -67,6 +68,15 @@ impl Projection {
             plan.select(outputs)?;
         }
         for (index, op) in batch.operations.iter_mut().enumerate() {
+            if let Some(value) = doc["operations"][index].get("wait") {
+                let id = op
+                    .id
+                    .clone()
+                    .ok_or_else(|| Error::validation_error("Missing wait operation id"))?;
+                std::sync::Arc::get_mut(&mut plan.reads)
+                    .expect("plan is private during parsing")
+                    .insert(id, super::repeat::Wait::parse(value)?);
+            }
             if let Some(body) = doc["operations"][index].get("body") {
                 plan.add_body(op, body)?;
             }

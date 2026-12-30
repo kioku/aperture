@@ -14,7 +14,7 @@ pub struct Guard {
     expected: Value,
 }
 
-fn valid_pointer(path: &str) -> bool {
+pub(super) fn valid_pointer(path: &str) -> bool {
     (path.is_empty() || path.starts_with('/'))
         && path
             .split('~')

@@ -7,6 +7,7 @@ mod header_provenance;
 pub mod interpolation;
 pub(crate) mod preflight;
 mod projection;
+mod repeat;
 mod strict;
 use projection::Captured;
 pub(crate) use projection::Projection;
@@ -210,6 +211,7 @@ pub struct BatchResult {
 /// Request policy shared by dependent and concurrent batch execution.
 #[derive(Clone)]
 struct BatchRequestPolicy {
+    reads: Arc<repeat::Reads>,
     summary_only: bool,
     reads_only: bool,
     collections: Arc<std::collections::HashMap<String, String>>,
@@ -355,6 +357,7 @@ impl BatchProcessor {
             ));
         }
         let policy = BatchRequestPolicy {
+            reads: self.projection.reads.clone(),
             summary_only: self.summary_only,
             reads_only: false,
             collections: self.collections.clone(),
@@ -365,6 +368,7 @@ impl BatchProcessor {
         apply_batch_header_defaults(&mut batch_file);
         if !self.receipts.is_empty() {
             preflight::validate(spec, &batch_file.operations)?;
+            self.validate_repeated_reads(spec, &batch_file.operations)?;
             self.disable_guard_cache(&mut batch_file.operations);
         }
         if graph::has_dependencies(&batch_file.operations) {
@@ -394,6 +398,23 @@ impl BatchProcessor {
             )
             .await
         }
+    }
+
+    fn validate_repeated_reads(
+        &self,
+        spec: &CachedSpec,
+        operations: &[BatchOperation],
+    ) -> Result<(), Error> {
+        if self.projection.reads.is_empty() {
+            return Ok(());
+        }
+        for op in operations {
+            let id = op.id.as_deref().unwrap_or_default();
+            if let Some(read) = self.projection.reads.get(id) {
+                read.validate(spec, op, self.collections.contains_key(id))?;
+            }
+        }
+        Ok(())
     }
 
     /// Execute bounded groups of ready reads without crossing a write or dependency.
@@ -1139,7 +1160,15 @@ impl BatchProcessor {
             server_var_args,
             resolved_headers,
         } = Self::build_batch_call(spec, operation, provenance)?;
-        Self::validate_batch_response_type(spec, &call.operation_id, request_policy.reads_only)?;
+        let repeated = operation
+            .id
+            .as_ref()
+            .and_then(|id| request_policy.reads.get(id));
+        Self::validate_batch_response_type(
+            spec,
+            &call.operation_id,
+            request_policy.reads_only || repeated.is_some(),
+        )?;
         let cache_config = Self::build_batch_cache_config(operation.use_cache)?;
         let retry_context = build_batch_retry_context(operation, global_config)?;
 
@@ -1158,6 +1187,16 @@ impl BatchProcessor {
             auto_paginate: false,
         };
 
+        if let Some(read) = repeated {
+            return Box::pin(read.execute(
+                spec,
+                call,
+                ctx,
+                resolved_headers,
+                request_policy.limiter.as_deref(),
+            ))
+            .await;
+        }
         let collect = operation
             .id
             .as_ref()

@@ -598,3 +598,130 @@ async fn fixed_command_errors_precede_all_writes() {
         assert!(error.contains("operations[1]") && !error.contains("private-"));
     }
 }
+
+fn wait_plan() -> Value {
+    json!([
+        {"id":"start","args":["items","create"],"capture":{"job":".id"}},
+        {"id":"status","args":["items","inspect","--header","X-Job: {{job}}"],
+            "wait":{"path":"/done","equals":true,"attempts":3,"interval_ms":50,"timeout_ms":2000},
+            "capture":{"result":".value"},"use_cache":true},
+        {"id":"finish","args":["items","create"],"depends_on":["status"]}
+    ])
+}
+
+#[tokio::test]
+async fn wait_rechecks_only_the_get_and_keeps_write_receipts() {
+    use wiremock::matchers::{header, method};
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":7})))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(header("X-Job", "7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"done":"true"})))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(header("X-Job", "7"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"done":true,"value":5})))
+        .mount(&server)
+        .await;
+    let out = run(&server.uri(), &wait_plan(), &["--batch-strict"]);
+    assert!(out.status.success());
+    assert_eq!(rows(&out)[1]["attempts"], 2);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .map(|r| r.method.as_str())
+            .collect::<Vec<_>>(),
+        ["POST", "GET", "GET", "POST"]
+    );
+}
+
+#[tokio::test]
+async fn wait_exhaustion_and_deadline_block_followup() {
+    use wiremock::matchers::method;
+    for slow in [false, true] {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id":7})))
+            .mount(&server)
+            .await;
+        let mut reply = ResponseTemplate::new(200).set_body_json(json!({"done":false}));
+        let mut operations = wait_plan();
+        if slow {
+            reply = reply.set_delay(std::time::Duration::from_secs(2));
+            operations[1]["wait"]["timeout_ms"] = json!(300);
+        }
+        Mock::given(method("GET"))
+            .respond_with(reply)
+            .mount(&server)
+            .await;
+        let out = run(&server.uri(), &operations, &["--batch-strict"]);
+        assert!(!out.status.success());
+        let r = rows(&out);
+        assert_eq!(r[0]["http_status"], 201);
+        assert_eq!(r[1]["outcome"], "incomplete");
+        assert_eq!(r[1]["attempts"], if slow { 1 } else { 3 });
+        assert_eq!(r[2]["dispatch"], "not_sent");
+        assert_eq!(
+            server.received_requests().await.unwrap().len(),
+            if slow { 2 } else { 4 }
+        );
+    }
+}
+
+#[tokio::test]
+async fn wait_rejects_bad_limits_and_writes_before_dispatch() {
+    let server = MockServer::start().await;
+    for (field, v) in [
+        ("attempts", json!(0)),
+        ("attempts", json!(61)),
+        ("interval_ms", json!(0)),
+        ("timeout_ms", json!(60001)),
+        ("path", json!("bad")),
+        ("equals", json!([])),
+        ("unknown", json!(0)),
+    ] {
+        let mut operations = wait_plan();
+        operations[1]["wait"][field] = v;
+        assert!(!run(&server.uri(), &operations, &["--batch-strict"])
+            .status
+            .success());
+    }
+    let mut operations = wait_plan();
+    assert!(!run(&server.uri(), &operations, &[]).status.success());
+    assert!(!run(
+        &server.uri(),
+        &operations,
+        &["--batch-strict", "--batch-collect", "status=items"]
+    )
+    .status
+    .success());
+    operations[1]["args"] = json!(["items", "create"]);
+    assert!(!run(&server.uri(), &operations, &["--batch-strict"])
+        .status
+        .success());
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn wait_never_retries_transport_errors_or_follows_redirects() {
+    use wiremock::matchers::method;
+    for status in [302, 503] {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(status).insert_header("Location", "/other"))
+            .mount(&server)
+            .await;
+        let mut read = wait_plan()[1].clone();
+        read["args"] = json!(["items", "inspect"]);
+        read["retry"] = json!(2);
+        let out = run(&server.uri(), &json!([read]), &["--batch-strict"]);
+        assert!(!out.status.success());
+        assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    }
+}
