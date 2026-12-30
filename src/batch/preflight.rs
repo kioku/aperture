@@ -21,6 +21,7 @@ const FIELDS: &[&str] = &[
     "body_file",
     "body",
     "wait",
+    "foreach",
 ];
 
 fn check_fields(value: &Value, allowed: &[&str], location: &str) -> Result<(), Error> {
@@ -86,13 +87,13 @@ fn legacy(content: &str) -> Result<BatchFile, Error> {
         .or_else(|_| serde_yaml::from_str(content))
         .map_err(|_| invalid())?;
     let body = doc["operations"].as_sequence().is_some_and(|operations| {
-        operations
-            .iter()
-            .any(|op| op.get("body").is_some() || op.get("wait").is_some())
+        operations.iter().any(|op| {
+            op.get("body").is_some() || op.get("wait").is_some() || op.get("foreach").is_some()
+        })
     });
     if body || doc.get("outputs").is_some() {
         return Err(Error::validation_error(
-            "Use --batch-strict for body, wait and outputs",
+            "Use --batch-strict for body, wait, foreach and outputs",
         ));
     }
     serde_yaml::from_value(doc).map_err(|_| invalid())

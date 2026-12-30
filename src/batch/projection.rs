@@ -68,21 +68,31 @@ impl Projection {
             plan.select(outputs)?;
         }
         for (index, op) in batch.operations.iter_mut().enumerate() {
-            if let Some(value) = doc["operations"][index].get("wait") {
-                let id = op
-                    .id
-                    .clone()
-                    .ok_or_else(|| Error::validation_error("Missing wait operation id"))?;
-                std::sync::Arc::get_mut(&mut plan.reads)
-                    .expect("plan is private during parsing")
-                    .insert(id, super::repeat::Wait::parse(value)?);
-            }
+            plan.read(&doc["operations"][index], op)?;
             if let Some(body) = doc["operations"][index].get("body") {
                 plan.add_body(op, body)?;
             }
         }
         plan.validate(batch)?;
         Ok(plan)
+    }
+
+    fn read(&mut self, entry: &serde_yaml::Value, op: &mut BatchOperation) -> Result<(), Error> {
+        use super::repeat::Read;
+        let mode = match (entry.get("wait"), entry.get("foreach")) {
+            (None, None) => return Ok(()),
+            (Some(w), None) => Read::Wait(super::repeat::Wait::parse(w)?),
+            (None, Some(f)) => Read::Each(super::each::Each::parse(f, op, &mut self.needed)?),
+            _ => return Err(Error::validation_error("Choose either wait or foreach")),
+        };
+        let id = op
+            .id
+            .clone()
+            .ok_or_else(|| Error::validation_error("Missing read operation id"))?;
+        std::sync::Arc::get_mut(&mut self.reads)
+            .expect("plan is private during parsing")
+            .insert(id, mode);
+        Ok(())
     }
 
     fn select(&mut self, outputs: &serde_yaml::Value) -> Result<(), Error> {
@@ -137,9 +147,9 @@ impl Projection {
         }
         let providers = graph::capture_providers(&batch.operations);
         for name in &self.needed {
-            let sources = providers
-                .get(name.as_str())
-                .ok_or_else(|| Error::validation_error("Unknown output or body capture"))?;
+            let sources = providers.get(name.as_str()).ok_or_else(|| {
+                Error::validation_error("Unknown output, body or foreach capture")
+            })?;
             let scalar = |&i: &usize| {
                 batch.operations[i]
                     .capture
@@ -161,6 +171,9 @@ impl Projection {
         op: &mut BatchOperation,
         values: &HashMap<String, Value>,
     ) -> Result<(), Error> {
+        if let Some(super::repeat::Read::Each(each)) = self.reads.get(id) {
+            return each.render(op, values);
+        }
         let Some(mut body) = self.bodies.get(id).cloned() else {
             return Ok(());
         };

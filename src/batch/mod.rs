@@ -1,5 +1,6 @@
 pub mod capture;
 mod collect;
+mod each;
 pub mod graph;
 mod guard;
 pub(crate) use guard::Guards;

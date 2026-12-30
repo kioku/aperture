@@ -11,7 +11,66 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
-pub(super) type Reads = HashMap<String, Wait>;
+pub(super) type Reads = HashMap<String, Read>;
+
+pub(super) enum Read {
+    Wait(Wait),
+    Each(super::each::Each),
+}
+
+impl Read {
+    pub(super) fn validate(
+        &self,
+        spec: &CachedSpec,
+        op: &BatchOperation,
+        collect: bool,
+    ) -> Result<(), Error> {
+        if collect
+            || !crate::cli::translate::static_batch_read(spec, &op.args)
+            || op.body_file.is_some()
+            || op
+                .args
+                .iter()
+                .any(|a| matches!(a.split('=').next(), Some("--body" | "--body-file")))
+        {
+            return Err(Error::validation_error(
+                "Use a fixed GET without a body or collection for wait and foreach",
+            ));
+        }
+        if let Self::Each(each) = self {
+            each.check(spec, op)?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn execute(
+        &self,
+        spec: &CachedSpec,
+        call: OperationCall,
+        mut ctx: ExecutionContext,
+        headers: Option<Vec<(HeaderName, HeaderValue)>>,
+        limiter: Option<&DefaultDirectRateLimiter>,
+    ) -> Result<ExecutionResult, Error> {
+        if call.body.is_some() {
+            return Err(Error::validation_error(
+                "Repeated reads require a bodyless GET",
+            ));
+        }
+        ctx.cache_config = None;
+        ctx.retry_context = None;
+        // Match strict cursor reads. Never follow redirects during repeated reads.
+        ctx.auto_paginate = true;
+        match self {
+            Self::Wait(wait) => wait.execute(spec, call, ctx, headers, limiter).await,
+            Self::Each(each) => tokio::time::timeout(
+                Duration::from_secs(30),
+                each.execute(spec, call, ctx, headers, limiter),
+            )
+            .await
+            .map_err(|_| Error::validation_error("Incomplete foreach reads"))?,
+        }
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,7 +89,8 @@ fn invalid() -> Error {
 impl Wait {
     pub(super) fn parse(value: &serde_yaml::Value) -> Result<Self, Error> {
         let w = Self::deserialize(value).map_err(|_| invalid())?;
-        if w.equals.is_array()
+        if !super::guard::valid_pointer(&w.path)
+            || w.equals.is_array()
             || w.equals.is_object()
             || !(1..=60).contains(&w.attempts)
             || !(50..=60_000).contains(&w.interval_ms)
@@ -41,41 +101,14 @@ impl Wait {
         Ok(w)
     }
 
-    pub(super) fn validate(
-        &self,
-        spec: &CachedSpec,
-        op: &BatchOperation,
-        collect: bool,
-    ) -> Result<(), Error> {
-        if !super::guard::valid_pointer(&self.path)
-            || collect
-            || !crate::cli::translate::static_batch_read(spec, &op.args)
-            || op.body_file.is_some()
-            || op
-                .args
-                .iter()
-                .any(|a| matches!(a.split('=').next(), Some("--body" | "--body-file")))
-        {
-            return Err(invalid());
-        }
-        Ok(())
-    }
-
-    pub(super) async fn execute(
+    async fn execute(
         &self,
         spec: &CachedSpec,
         call: OperationCall,
-        mut ctx: ExecutionContext,
+        ctx: ExecutionContext,
         headers: Option<Vec<(HeaderName, HeaderValue)>>,
         limiter: Option<&DefaultDirectRateLimiter>,
     ) -> Result<ExecutionResult, Error> {
-        if call.body.is_some() {
-            return Err(invalid());
-        }
-        ctx.cache_config = None;
-        ctx.retry_context = None;
-        // Match strict cursor reads. Never follow redirects during polling.
-        ctx.auto_paginate = true;
         tokio::time::timeout(Duration::from_millis(self.timeout_ms), async {
             for attempt in 0..self.attempts {
                 if attempt > 0 {
