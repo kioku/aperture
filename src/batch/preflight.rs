@@ -75,10 +75,47 @@ fn parse(content: &str) -> Result<(BatchFile, guard::Guards, Projection), Error>
         check_fields(entry, FIELDS, &format!("operations[{index}]"))?;
         guard::extract(entry, index, &mut guards)?;
     }
-    let mut file = BatchFile::deserialize(&doc)
-        .map_err(|_| Error::validation_error("Invalid strict batch field type or missing args"))?;
+    let mut file = strict_file(&doc)?;
     let projection = Projection::from_document(&doc, &mut file)?;
     Ok((file, guards, projection))
+}
+
+fn strict_file(doc: &Value) -> Result<BatchFile, Error> {
+    let mut file = BatchFile::deserialize(doc)
+        .map_err(|_| Error::validation_error("Invalid strict batch field type or missing args"))?;
+    for (index, operation) in file.operations.iter_mut().enumerate() {
+        bind_values(&mut operation.args, index)?;
+    }
+    Ok(file)
+}
+
+// Keep capture values in the same clap argument through both parses. In
+// particular, a boolean accepts a missing value, so a separate token that
+// happens to look like an option could otherwise change the command shape.
+fn bind_values(args: &mut Vec<String>, index: usize) -> Result<(), Error> {
+    let mut bound: Vec<String> = Vec::with_capacity(args.len());
+    for arg in std::mem::take(args) {
+        let separate = arg.split_once("{{").is_some_and(|(prefix, _)| {
+            !(prefix.starts_with("-H") || (prefix.starts_with("--") && prefix.contains('=')))
+        });
+        if !separate {
+            bound.push(arg);
+            continue;
+        }
+        let flag = bound.last_mut().filter(|previous| {
+            previous.as_str() == "-H"
+                || (previous.starts_with("--") && previous.len() > 2 && !previous.contains('='))
+        });
+        let Some(flag) = flag.filter(|_| !arg.starts_with('-')) else {
+            return Err(Error::validation_error(format!(
+                "Expected a fixed option for a capture at operations[{index}]"
+            )));
+        };
+        flag.push('=');
+        flag.push_str(&arg);
+    }
+    *args = bound;
+    Ok(())
 }
 
 fn legacy(content: &str) -> Result<BatchFile, Error> {
@@ -190,11 +227,14 @@ pub fn check_filters(batch: &BatchFile, summary: Option<&str>) -> Result<(), Err
 
 // Parse the command shape without translating matches into a request. Translation
 // can read body files, consume stdin or require values from earlier responses.
-fn command(spec: &crate::cache::models::CachedSpec, op: &BatchOperation) -> Result<(), Error> {
+pub(super) fn command(
+    spec: &crate::cache::models::CachedSpec,
+    op: &BatchOperation,
+) -> Result<clap::ArgMatches, Error> {
     let extra = super::batch_body_file_arguments(op);
     let parsed = super::batch_operation_matches(spec, op, &extra);
     if parsed.is_ok() || !op.args.iter().any(|arg| arg.contains("{{")) {
-        return parsed.map(drop);
+        return parsed;
     }
     // A boolean option cannot parse an unresolved capture. Check the grammar
     // using a boolean value and leave validation of the real value to execution.
@@ -205,11 +245,9 @@ fn command(spec: &crate::cache::models::CachedSpec, op: &BatchOperation) -> Resu
             .filter(|(flag, value)| flag.starts_with("--") && value.starts_with("{{"))
         {
             *arg = format!("{flag}=true");
-        } else if arg.starts_with("{{") {
-            *arg = "true".into();
         }
     }
-    super::batch_operation_matches(spec, &sample, &extra).map(drop)
+    super::batch_operation_matches(spec, &sample, &extra)
 }
 
 pub(super) fn validate(

@@ -49,7 +49,7 @@ impl Each {
     }
 
     pub(super) fn check(&self, spec: &CachedSpec, op: &BatchOperation) -> Result<(), Error> {
-        let matches = super::batch_operation_matches(spec, op, &[])?;
+        let matches = super::preflight::command(spec, op)?;
         let id = crate::cli::translate::matches_to_operation_id(spec, &matches)?;
         let cmd = spec
             .commands
