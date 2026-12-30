@@ -20,7 +20,7 @@ fn run_plan(url: &str, plan: &str, flags: &[&str], stdin: bool) -> Output {
             .env("APERTURE_CONFIG_DIR", dir.path().join("config"));
         cmd
     };
-    let op = json!({"tags":["items"],"operationId":"create","requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},"responses":{"201":{"description":"Created"}}});
+    let op = json!({"tags":["items"],"operationId":"create","parameters":[{"in":"query","name":"active","schema":{"type":"boolean"}}],"requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},"responses":{"201":{"description":"Created"}}});
     let spec = json!({"openapi":"3.0.3","info":{"title":"Demo","version":"1"},"servers":[{"url":url}],"paths":{"/items":{"post":op,"get":{"tags":["items"],"operationId":"inspect","responses":{"200":{"description":"OK"}}}}}});
     std::fs::write(dir.path().join("api.json"), spec.to_string()).unwrap();
     assert!(cli()
@@ -578,6 +578,45 @@ async fn reject_shared_key_but_send_operation_header() {
         .status
         .success());
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn reject_idempotency_key_in_batch_defaults() {
+    let server = MockServer::start().await;
+    let plan = json!({
+        "metadata":{"defaults":{"headers":{"iDeMpOtEnCy-KeY":"example-default"}}},
+        "operations":[{"id":"a","args":["items","create"]},{"id":"b","args":["items","create"]}]
+    });
+    for flags in [&[][..], &["--batch-strict"][..]] {
+        let out = run_plan(&server.uri(), &plan.to_string(), flags, false);
+        assert!(!out.status.success());
+        assert!(server.received_requests().await.unwrap().is_empty());
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(message.contains("Idempotency-Key") && !message.contains("example-default"));
+    }
+}
+
+#[tokio::test]
+async fn boolean_capture_arguments_pass_preflight_and_keep_the_actual_value() {
+    let server = MockServer::start().await;
+    Mock::given(wiremock::matchers::method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"active":false})))
+        .mount(&server)
+        .await;
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::query_param("active", "false"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({})))
+        .mount(&server)
+        .await;
+    for args in [
+        json!(["items", "create", "--active", "{{flag}}"]),
+        json!(["items", "create", "--active={{flag}}"]),
+    ] {
+        let plan = json!([{"id":"inspect","args":["items","inspect"],"capture":{"flag":".active"}},{"id":"write","args":args}]);
+        let out = run(&server.uri(), &plan, &["--batch-strict"]);
+        assert!(out.status.success());
+    }
+    assert_eq!(server.received_requests().await.unwrap().len(), 4);
 }
 
 #[tokio::test]
