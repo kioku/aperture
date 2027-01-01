@@ -72,7 +72,7 @@ jobs:
         run: cargo build --verbose
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908
         with:
           tool: cargo-nextest@0.9.154
           fallback: none
@@ -143,7 +143,7 @@ jobs:
             ${{ runner.os }}-cargo-downloads-cov-
 
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@fa9a24974447b01f323a039fb99616ba813a2037
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908
         with:
           tool: cargo-llvm-cov@0.9.4
           fallback: none
