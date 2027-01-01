@@ -37,7 +37,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0.103"
 # Cache metadata needs UTC timestamps, not local time zones or DateTime serialization.
-jiff = { version = "0.2.37", default-features = false, features = ["std"] }
+jiff = { version = "1.1.1", default-features = false, features = ["std"] }
 clap = { version = "4.6.0", features = ["derive", "string"] }
 jaq-core = { version = "3.1.1", optional = true }
 jaq-json = { version = "2.0.3", features = ["serde"], optional = true }
